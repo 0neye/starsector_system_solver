@@ -283,13 +283,19 @@ impl Facility {
     ) -> Vec<ColonyItem> {
         ColonyItem::all()
             .into_iter()
-            .filter(|&item| {
-                COLONY_ITEM_DATA.get(&item).map_or(false, |data| {
-                    data.compatible_facilities.contains(&self.facility_type)
-                        && self.can_install_colony_item(&item, planet)
-                })
-            })
+            .filter(|&item| self.accepts_item(item, planet))
             .collect()
+    }
+
+    pub(crate) fn accepts_item(
+        &self,
+        item: ColonyItem,
+        planet: &dyn PlanetConditionChecker,
+    ) -> bool {
+        COLONY_ITEM_DATA[&item]
+            .compatible_facilities
+            .contains(&self.facility_type)
+            && self.can_install_colony_item(&item, planet)
     }
 
     pub fn add_colony_item(
@@ -720,16 +726,24 @@ impl Facility {
         balance: &Balance,
         exclude_upgrades: bool,
     ) -> Vec<Action> {
-        // TODO: experiment with allowing adding items before building is done
+        let mut actions = Vec::new();
+        self.append_possible_actions(planet, balance, exclude_upgrades, &mut actions);
+        actions
+    }
 
-        let mut actions = Vec::with_capacity(if !exclude_upgrades { 4 } else { 2 });
+    pub(super) fn append_possible_actions(
+        &self,
+        planet: &dyn PlanetConditionChecker,
+        balance: &Balance,
+        exclude_upgrades: bool,
+        actions: &mut Vec<Action>,
+    ) {
         let planet_name_hash = planet.name_hash();
 
         // Add possible colony items if none present
-        if !self.has_colony_item() {
-            // Now we can use the planet reference to get possible colony items
-            for item in self.get_possible_colony_items(planet) {
-                if balance.colony_items().contains_key(&item) {
+        if !balance.colony_items().is_empty() && !self.has_colony_item() {
+            for item in ColonyItem::all() {
+                if balance.colony_items().contains_key(&item) && self.accepts_item(item, planet) {
                     actions.push(Action::InstallItem(
                         planet_name_hash,
                         self.facility_type,
@@ -758,10 +772,10 @@ impl Facility {
 
         if self.current_build_days > 0 {
             let wait = Action::Wait((self.current_build_days as f64 / 30.0).ceil() as u32);
-            actions.push(wait);
+            if !actions.contains(&wait) {
+                actions.push(wait);
+            }
         }
-
-        actions
     }
 
     pub fn _get_differences(&self, other: &Facility) -> Vec<String> {

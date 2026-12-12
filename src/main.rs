@@ -1363,10 +1363,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
             if show_stats {
                 let total_elapsed = system_start.elapsed().as_secs_f64();
-                let (calls, hits, steps, cands, score_passes, reuse_steps, seeds) =
-                    decomp_stats::snapshot();
+                let (calls, hits, steps, cands, score_passes, seeds) = decomp_stats::snapshot();
                 eprintln!(
-                    "STATS-TOTAL {name} {total_elapsed:.2}s run_plan={calls} cache_hits={hits} sim_steps={steps} cand_scores={cands} score_passes={score_passes} reuse_steps={reuse_steps} seeds={seeds}"
+                    "STATS-TOTAL {name} {total_elapsed:.2}s run_plan={calls} cache_hits={hits} sim_steps={steps} cand_scores={cands} score_passes={score_passes} seeds={seeds}"
                 );
             }
         }

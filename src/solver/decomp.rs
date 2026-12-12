@@ -259,16 +259,6 @@ fn quality_mode() -> bool {
     })
 }
 
-/// Candidate-score reuse across quiet sim months. Benchmarking showed it buys
-/// only ~9% wall time after the factored lookahead landed, while its quality
-/// impact had to be patched per-floor (it regressed the unconstrained-extreme
-/// Pareto points). That floor-keyed guard generalizes badly to floors outside
-/// the benchmark grid, so reuse is disabled until it can be justified without
-/// special cases. The cache machinery and counters stay for future experiments.
-fn score_reuse_enabled(_objective: &Objective) -> bool {
-    false
-}
-
 /// Lightweight global counters for profiling the search (read/reset by the
 /// benchmark harness via `SYSTEM_SOLVER_STATS=1`). Relaxed atomics; negligible
 /// next to the work they count.
@@ -280,7 +270,6 @@ pub mod stats {
     pub static SIM_STEPS: AtomicU64 = AtomicU64::new(0);
     pub static CAND_SCORES: AtomicU64 = AtomicU64::new(0);
     pub static SCORE_PASSES: AtomicU64 = AtomicU64::new(0);
-    pub static REUSE_STEPS: AtomicU64 = AtomicU64::new(0);
     pub static SEEDS: AtomicU64 = AtomicU64::new(0);
 
     pub fn reset() {
@@ -290,22 +279,20 @@ pub mod stats {
             &SIM_STEPS,
             &CAND_SCORES,
             &SCORE_PASSES,
-            &REUSE_STEPS,
             &SEEDS,
         ] {
             c.store(0, Relaxed);
         }
     }
 
-    /// (run_plan_calls, cache_hits, sim_steps, cand_scores, score_passes, reuse_steps, seeds)
-    pub fn snapshot() -> (u64, u64, u64, u64, u64, u64, u64) {
+    /// (run_plan_calls, cache_hits, sim_steps, cand_scores, score_passes, seeds)
+    pub fn snapshot() -> (u64, u64, u64, u64, u64, u64) {
         (
             RUN_PLAN_CALLS.load(Relaxed),
             CACHE_HITS.load(Relaxed),
             SIM_STEPS.load(Relaxed),
             CAND_SCORES.load(Relaxed),
             SCORE_PASSES.load(Relaxed),
-            REUSE_STEPS.load(Relaxed),
             SEEDS.load(Relaxed),
         )
     }
@@ -514,12 +501,6 @@ pub(crate) struct PlanScore {
 }
 
 #[derive(Default)]
-struct PlanActionScoreCache {
-    candidates: Vec<Action>,
-    scores: HashMap<Action, ActionLookaheadScore>,
-}
-
-#[derive(Default)]
 struct ChosenFacilityUpgrades {
     /// Chosen upgrades in allocation order (drives `ReplayAsap`/`LateApply`).
     order: Vec<Action>,
@@ -553,42 +534,6 @@ struct SimulationResult {
     score: PlanScore,
     final_state: State,
     final_months: i32,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ScoreEventPlanet {
-    hash: u64,
-    size: u32,
-    free_port_bucket: u32,
-    built_flags: Vec<bool>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ScoreEventSnapshot {
-    planets: Vec<ScoreEventPlanet>,
-}
-
-impl ScoreEventSnapshot {
-    fn from_state(state: &State) -> Self {
-        let mut planets: Vec<_> = state
-            .system()
-            .planets()
-            .values()
-            .filter(|planet| planet.has_colony())
-            .map(|planet| ScoreEventPlanet {
-                hash: planet.name_hash(),
-                size: planet.size(),
-                free_port_bucket: planet.current_free_port_bucket(),
-                built_flags: planet
-                    .facilities()
-                    .iter()
-                    .map(|facility| facility.remaining_build_days() <= 0)
-                    .collect(),
-            })
-            .collect();
-        planets.sort_by_key(|planet| planet.hash);
-        Self { planets }
-    }
 }
 
 /// Instantaneous, normalized distance from `state` to satisfying `goal`: the sum
@@ -830,9 +775,6 @@ fn run_plan_once(
     let mut total_months: i32 = 0;
     let mut iters: u32 = 0;
     let mut min_violation = f64::INFINITY;
-    let mut score_cache = PlanActionScoreCache::default();
-    let mut score_cache_dirty = true;
-    let mut last_score_pass_month = i32::MIN / 2;
 
     // Best feasible instant seen so far. Reach mode returns on the first; maximize
     // mode accumulates the highest-value one across the horizon.
@@ -920,17 +862,7 @@ fn run_plan_once(
         // action priority is only a tie-breaker here; for fixed-plan scheduling
         // we need to avoid building a generic multiplier (notably Commerce)
         // before the production it is supposed to multiply.
-        if let Some(action) = choose_plan_action(
-            &mut state,
-            objective,
-            plan,
-            &actions,
-            settings,
-            &mut score_cache,
-            &mut score_cache_dirty,
-            total_months,
-            &mut last_score_pass_month,
-        ) {
+        if let Some(action) = choose_plan_action(&mut state, objective, plan, &actions, settings) {
             state.apply_action_raw(&action, false);
             continue;
         }
@@ -952,10 +884,7 @@ fn run_plan_once(
         match wait {
             Some(months) if clamp_wait(months, total_months) > 0 => {
                 let months = clamp_wait(months, total_months);
-                let before = ScoreEventSnapshot::from_state(&state);
                 state.apply_action_raw(&Action::Wait(months), false);
-                let after = ScoreEventSnapshot::from_state(&state);
-                score_cache_dirty |= before != after;
                 total_months += months as i32;
             }
             _ => {
@@ -967,10 +896,7 @@ fn run_plan_once(
                     && state.balance().net_income() > 0.0
                     && has_pending_target(&state, plan)
                 {
-                    let before = ScoreEventSnapshot::from_state(&state);
                     state.apply_action_raw(&Action::Wait(step), false);
-                    let after = ScoreEventSnapshot::from_state(&state);
-                    score_cache_dirty |= before != after;
                     total_months += step as i32;
                 } else {
                     break;
@@ -997,86 +923,33 @@ fn run_plan_once(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // threaded simulation context
 fn choose_plan_action(
     state: &mut State,
     objective: &Objective,
     plan: &SystemPlan,
     actions: &[Action],
     settings: SolverSettings,
-    cache: &mut PlanActionScoreCache,
-    dirty: &mut bool,
-    total_months: i32,
-    last_score_pass_month: &mut i32,
 ) -> Option<Action> {
-    // Score each candidate once via reversible apply/undo on the live state (no
-    // per-candidate `State` clone — that clone was the run_plan hot-spot), then
-    // pick the max. `max_by` would call the comparator O(n) times and recompute
-    // both operands' scores on every call.
-    let candidates: Vec<Action> = actions
+    let candidates: Vec<_> = actions
         .iter()
-        .filter(|a| !is_wait(a) && plan.allows(a) && queue_allows_action(state, a, settings))
-        .cloned()
+        .filter(|a| plan.allows(a) && queue_allows_action(state, a, settings))
         .collect();
-
-    if candidates.is_empty() {
-        cache.candidates.clear();
-        cache.scores.clear();
-        *dirty = false;
-        return None;
+    if candidates.len() <= 1 {
+        return candidates.first().copied().cloned();
     }
 
-    let reuse_enabled = score_reuse_enabled(objective);
-    let force_full = !reuse_enabled
-        || *dirty
-        || cache.candidates.is_empty()
-        || total_months - *last_score_pass_month >= 2;
-    if force_full {
-        let refs: Vec<_> = candidates.iter().collect();
-        let scores = action_lookahead_scores(state, objective, &refs);
-        cache.candidates = candidates.clone();
-        cache.scores.clear();
-        cache.scores.extend(candidates.iter().cloned().zip(scores));
-        stats::SCORE_PASSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        *last_score_pass_month = total_months;
-    } else {
-        let missing: Vec<_> = candidates
-            .iter()
-            .filter(|action| !cache.scores.contains_key(*action))
-            .collect();
-        if !missing.is_empty() {
-            let scores = action_lookahead_scores(state, objective, &missing);
-            cache
-                .scores
-                .extend(missing.into_iter().cloned().zip(scores));
-        }
-        cache
-            .scores
-            .retain(|action, _| candidates.iter().any(|candidate| candidate == action));
-        cache.candidates = candidates.clone();
-        stats::REUSE_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-    *dirty = false;
-
+    stats::SCORE_PASSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let scores = action_lookahead_scores(state, objective, &candidates);
     candidates
-        .iter()
-        .map(|a| {
-            (
-                *cache
-                    .scores
-                    .get(a)
-                    .expect("score cache must cover the live candidate set"),
-                a.clone(),
-            )
-        })
-        .max_by(|(a_score, a), (b_score, b)| {
+        .into_iter()
+        .zip(scores)
+        .max_by(|(a, a_score), (b, b_score)| {
             a_score
                 .cmp(b_score)
-                // Preserve the old deterministic ordering as a final tie-break.
                 .then_with(|| b.cmp(a))
                 .then_with(|| b.get_hash().cmp(&a.get_hash()))
         })
-        .map(|(_, a)| a)
+        .map(|(a, _)| a.clone())
 }
 
 fn is_deferred_facility_upgrade(action: &Action) -> bool {
@@ -1428,13 +1301,18 @@ impl FactoredLookaheadBase {
                 .system_mut()
                 .get_planet_mut_by_hash(*planet_hash)
                 .expect("planet hash collected from system must resolve");
+            if !planet.has_colony() || waits == [0] {
+                let inputs = PlanetScoreInputs::from_planet(planet);
+                for row in &mut by_wait {
+                    row.push(inputs);
+                }
+                continue;
+            }
             let snapshot = planet.snapshot_wait_state();
             let mut elapsed = 0;
             for (wait_index, wait) in waits.iter().copied().enumerate() {
                 while elapsed < wait {
-                    if planet.has_colony() {
-                        planet.wait(1, false);
-                    }
+                    planet.advance_month();
                     elapsed += 1;
                 }
                 by_wait[wait_index].push(PlanetScoreInputs::from_planet(planet));
@@ -1646,7 +1524,9 @@ fn factored_single_planet_lookahead_score(
             .expect("factored action planet must exist after applying action");
         if wait_months > 0 && planet.has_colony() {
             let snapshot = planet.snapshot_wait_state();
-            planet.wait(wait_months, false);
+            for _ in 0..wait_months {
+                planet.advance_month();
+            }
             let inputs = PlanetScoreInputs::from_planet(planet);
             planet.restore_wait_state(&snapshot);
             inputs

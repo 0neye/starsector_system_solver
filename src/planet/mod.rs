@@ -720,8 +720,7 @@ impl Planet {
         if self.size <= MIN_SIZE && days < 0 && self.growth_progress <= 0.0 {
             return;
         }
-        self.invalidate_income_cache();
-
+        let old_size = self.size;
         let is_undoing = days < 0;
         let mut remaining_days = days.abs() as u32;
         let mut growth_points = self.calculate_growth_points(larger_friendly_colonies);
@@ -776,7 +775,10 @@ impl Planet {
         }
 
         // Round growth progress to make reversable
-        self.growth_progress = self.growth_progress.round()
+        self.growth_progress = self.growth_progress.round();
+        if self.size != old_size {
+            self.invalidate_income_cache();
+        }
     }
 
     /// Get the number of days until the next size change
@@ -1265,6 +1267,8 @@ impl Planet {
         }
 
         // Add new facilities
+        let can_add_industry = self.can_add_industry();
+        let mut wait_for_growth = false;
         for (facility_type, facility) in FACILITY_DATA.iter() {
             if let Some(facility) = self.get_facility(*facility_type) {
                 continue;
@@ -1302,7 +1306,6 @@ impl Planet {
             }
 
             // Determine if we can add this facility
-            let can_add_industry = self.can_add_industry();
             let can_add = match upgrade_from {
                 // If it's an upgrade, check if we need a new industry slot
                 // And whether the old facility is done building
@@ -1317,37 +1320,19 @@ impl Planet {
 
             if can_add && balance.credits() >= facility.build_cost as f64 {
                 actions.push(Action::AddFacility(self.name_hash, facility_type.clone()));
-            } else if !facility.is_structure && !can_add_industry {
-                // Add a Wait action; need to calculate how long we need to grow
-                // to next colony size
-                let days = self.days_till_next_size(None, None);
-                if let Some(days) = days {
-                    let months = (days as f64 / 30.0).ceil() as u32;
-                    if months > 0 {
-                        let action = Action::Wait(months);
-                        if !actions.contains(&action) {
-                            actions.push(action);
-                        }
+            } else if !facility.is_structure && !can_add_industry && !wait_for_growth {
+                wait_for_growth = true;
+                if let Some(days) = self.days_till_next_size(None, None) {
+                    if days > 0 {
+                        actions.push(Action::Wait(days.div_ceil(30)));
                     }
                 }
             }
         }
 
-        // Get facility-specific actions
         for facility in &self.facilities {
-            actions.extend(facility.get_possible_actions(self, balance, exclude_upgrades));
+            facility.append_possible_actions(self, balance, exclude_upgrades, &mut actions);
         }
-
-        // Deduplicate Wait actions
-        let mut seen_waits = std::collections::HashSet::new();
-        actions.retain(|action| {
-            if let Action::Wait(months) = action {
-                seen_waits.insert(*months)
-            } else {
-                true
-            }
-        });
-
         actions
     }
 

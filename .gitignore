@@ -1,5 +1,6 @@
 /target
 /workspace/
+/out/
 *.db
 
 # Archived experimental solvers (IDA* per-planet, Rayon split): kept locally for
