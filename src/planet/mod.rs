@@ -162,6 +162,10 @@ pub struct PlanetEconomy {
     /// Non-export income (Population direct revenue), modifiers applied.
     pub direct_income: f64,
     pub upkeep: f64,
+    /// Cached alongside income because a schedule tests both safety
+    /// targets whenever it observes a new income.
+    pub stability: i32,
+    pub ground_defense: f64,
     /// `(resource, raw weighted supply, modifier-scaled weighted supply)`,
     /// only entries with positive raw supply.
     pub exports: Vec<(Resource, f64, f64)>,
@@ -295,6 +299,8 @@ impl Planet {
         if !self.has_colony() {
             return PlanetEconomy {
                 direct_income: 0.0,
+                stability: self.stability(),
+                ground_defense: 0.0,
                 upkeep,
                 exports: Vec::new(),
             };
@@ -337,6 +343,8 @@ impl Planet {
 
         PlanetEconomy {
             direct_income: direct_income * modifier,
+            stability,
+            ground_defense: self.ground_defense_at(stability),
             upkeep,
             exports,
         }
@@ -619,6 +627,10 @@ impl Planet {
     }
 
     pub fn ground_defense_strength(&self) -> f64 {
+        self.ground_defense_at(self.stability())
+    }
+
+    fn ground_defense_at(&self, stability: i32) -> f64 {
         if !self.has_colony() {
             return 0.0;
         }
@@ -631,7 +643,7 @@ impl Planet {
         };
 
         // Penalty for low stability
-        strength *= 0.25 + self.stability() as f64 * 0.075;
+        strength *= 0.25 + stability as f64 * 0.075;
 
         // Sum up all defense multiplier bonuses and apply them once
         let mut total_defense_bonus = 1.0;

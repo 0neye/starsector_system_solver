@@ -76,10 +76,22 @@ impl Task {
 }
 
 pub(super) fn record(eval: &mut Evaluation, state: &State, month: i32) {
+    // Scoring has already refreshed the changing colonies. Read both
+    // safety metrics from the same snapshot without scanning facilities.
+    let mut count = 0;
+    let mut stability = 0;
+    let mut defense = 0.;
+    for p in state.system().planets().values().filter(|p| p.has_colony()) {
+        let e = p.economy();
+        count += 1;
+        stability += e.stability;
+        defense += e.ground_defense;
+    }
+    let divisor = count.max(1) as f64;
     eval.observe(Outcome {
         income: state.balance().net_income(),
-        stability: state.system().avg_stability(),
-        defense: state.system().avg_ground_defense(),
+        stability: stability as f64 / divisor,
+        defense: defense / divisor,
         month,
         // A different grouping of waits is still the same player effort.
         moves: state.action_log().len() - eval.waits,

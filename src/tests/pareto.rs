@@ -32,6 +32,11 @@ fn check_replay(start: &State, settings: SolverSettings, horizon: i32, point: &P
             }
         }
         state.apply_action_raw(action, false);
+        for colony in state.system().planets().values().filter(|p| p.has_colony()) {
+            let cached = colony.economy();
+            assert_eq!(cached.stability, colony.stability());
+            assert_eq!(cached.ground_defense, colony.ground_defense_strength());
+        }
     }
     assert!(month <= horizon);
     assert_eq!(month, point.months);

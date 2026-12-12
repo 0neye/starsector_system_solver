@@ -1268,8 +1268,8 @@ impl PlanetScoreInputs {
         Self {
             direct_income: economy.direct_income,
             total_upkeep: economy.upkeep,
-            stability: planet.stability(),
-            ground_defense: planet.ground_defense_strength(),
+            stability: economy.stability,
+            ground_defense: economy.ground_defense,
             colonized: planet.has_colony(),
             export_mask,
             raw_supply,
