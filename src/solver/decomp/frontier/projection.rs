@@ -312,6 +312,28 @@ fn project(sites: &mut [Site], plan: &[Colony]) -> Outcome {
     }
 }
 
+fn portfolio(sites: &mut [Site], plan: &[Colony]) -> (SystemScoreInputs, Vec<PlanetScoreInputs>) {
+    let mut total = SystemScoreInputs::default();
+    let mut held = Vec::with_capacity(plan.len());
+    for (site, &c) in sites.iter_mut().zip(plan) {
+        let score = if c.active {
+            *site.project(c)
+        } else {
+            PlanetScoreInputs::default()
+        };
+        total.add(&score);
+        held.push(score);
+    }
+    (total, held)
+}
+
+fn safety(axis: FrontierKind, score: &PlanetScoreInputs) -> f64 {
+    match axis {
+        FrontierKind::Stability => score.stability as f64,
+        FrontierKind::Defense => score.ground_defense,
+    }
+}
+
 /// Reuse the local options already evaluated during evolution. Keep the
 /// most profitable replacement at each safety level given the other sites'
 /// exports. Two sites can then exchange safety without taking an infeasible
@@ -324,20 +346,7 @@ fn refine(pool: &mut Archive, sites: &mut [Site], start: Instant, deadline: Dura
         let mut plan = winner.plan.clone();
         let mut best = winner.eval.best[i].unwrap().income;
         let (axis, target) = floor(i);
-        let mut total = SystemScoreInputs::default();
-        let mut held: Vec<_> = sites
-            .iter_mut()
-            .zip(&plan)
-            .map(|(s, &c)| {
-                let score = if c.active {
-                    *s.project(c)
-                } else {
-                    PlanetScoreInputs::default()
-                };
-                total.add(&score);
-                score
-            })
-            .collect();
+        let (mut total, mut held) = portfolio(sites, &plan);
         let mut menus = Vec::new();
         for (k, site) in sites.iter().enumerate() {
             if should_stop(start, deadline) {
@@ -350,11 +359,7 @@ fn refine(pool: &mut Archive, sites: &mut [Site], start: Instant, deadline: Dura
             let mut consider = |cand: Colony, score: PlanetScoreInputs| {
                 let mut trial = rest;
                 trial.add(&score);
-                let key = match axis {
-                    FrontierKind::Stability => score.stability as f64,
-                    FrontierKind::Defense => score.ground_defense,
-                }
-                .to_bits();
+                let key = safety(axis, &score).to_bits();
                 let income = trial.net_income();
                 let top = options
                     .entry(key)
@@ -481,4 +486,185 @@ pub(super) fn improve(
     }
     stats::CAND_SCORES.fetch_add(screened as u64, Relaxed);
     projected_fully
+}
+
+struct Choice {
+    plan: Colony,
+    gain: f64,
+    sp: u32,
+    cores: u32,
+    surplus: i32,
+}
+
+/// Price one colony against the rest of the current portfolio. Items stay
+/// with their assigned colony. Cores and story points can move between them.
+fn choices(
+    site: &mut Site,
+    k: usize,
+    pool: &Archive,
+    items: u16,
+    rest: SystemScoreInputs,
+    axis: FrontierKind,
+    target: f64,
+) -> Vec<Choice> {
+    let base = rest.net_income();
+    let mut options = FxHashMap::default();
+    let mut consider = |plan: Colony, score: &PlanetScoreInputs| {
+        if plan.items & !items != 0 {
+            return;
+        }
+        let mut trial = rest;
+        trial.add(score);
+        // Stability is integral. Round defense surplus down to 25-point
+        // steps to bound the number of distinct sums conservatively.
+        let surplus = if plan.active {
+            ((safety(axis, score) - target) / safety_step(axis)).floor() as i32
+        } else {
+            0
+        };
+        let sp = (0..plan.improve.count_ones())
+            .map(improvement_story_point_cost)
+            .sum();
+        let cores = plan.cores.count_ones();
+        let gain = trial.net_income() - base;
+        let top = options.entry((sp, cores, surplus)).or_insert(Choice {
+            plan,
+            gain,
+            sp,
+            cores,
+            surplus,
+        });
+        if gain > top.gain {
+            top.gain = gain;
+            top.plan = plan;
+        }
+    };
+    for j in 0..site.menu.len() {
+        let c = site.menu[j];
+        consider(c, site.project(c));
+    }
+    for (&c, score) in &site.memo {
+        consider(c, score);
+    }
+    for entry in pool.elites.iter().flatten() {
+        let c = entry.plan[k];
+        if c.active {
+            consider(c, site.project(c));
+        }
+    }
+    if !site.mandatory {
+        consider(Colony::default(), &PlanetScoreInputs::default());
+    }
+    // For a fixed cost, discard an option if one with at least as much
+    // safety already earns as much.
+    let mut options: Vec<_> = options.into_values().collect();
+    options.sort_unstable_by_key(|c| (c.sp, c.cores, -c.surplus));
+    let mut high = f64::NEG_INFINITY;
+    let mut budget = None;
+    options.retain(|c| {
+        if budget != Some((c.sp, c.cores)) {
+            budget = Some((c.sp, c.cores));
+            high = f64::NEG_INFINITY;
+        }
+        if c.gain <= high {
+            return false;
+        }
+        high = c.gain;
+        true
+    });
+    options
+}
+
+fn safety_step(axis: FrontierKind) -> f64 {
+    match axis {
+        FrontierKind::Stability => 1.,
+        FrontierKind::Defense => 25.,
+    }
+}
+
+/// Use a multiple-choice knapsack to combine layouts across all colonies.
+/// Marginal income guides the search. Only a funded schedule with actual
+/// pooled income can displace a winner.
+pub(super) fn regroup(
+    pool: &Archive,
+    sites: &mut [Site],
+    balance: &Balance,
+    start: Instant,
+    deadline: Duration,
+) -> Vec<Plan> {
+    let mut plans = Vec::new();
+    'floor: for (i, elite) in pool.elites.iter().enumerate() {
+        if should_stop(start, deadline) {
+            return plans;
+        }
+        let Some(winner) = elite.first() else {
+            continue;
+        };
+        let (axis, target) = floor(i);
+        let (total, held) = portfolio(sites, &winner.plan);
+        // (SP, cores, safety surplus) -> (estimated gain, backpointer).
+        let mut states = FxHashMap::default();
+        states.insert((0, 0, 0), (0., 0));
+        let mut trace = Vec::new();
+        let n = sites.len();
+        for (k, site) in sites.iter_mut().enumerate() {
+            let mut rest = total;
+            rest.sub(&held[k]);
+            let options = choices(site, k, pool, winner.plan[k].items, rest, axis, target);
+            // An uncolonized site contributes zero surplus. No remaining
+            // colony can consume more than the entire floor.
+            let cap = ((n - k - 1) as f64 * target / safety_step(axis)) as i32;
+            let mut next = FxHashMap::default();
+            for ((sp, cores, slack), (income, idx)) in states.drain() {
+                if should_stop(start, deadline) {
+                    return plans;
+                }
+                for c in &options {
+                    if sp + c.sp > balance.story_points() || cores + c.cores > balance.alpha_cores()
+                    {
+                        continue;
+                    }
+                    let key = (sp + c.sp, cores + c.cores, (slack + c.surplus).min(cap));
+                    let candidate = (income + c.gain, idx, c.plan);
+                    let best = next.entry(key).or_insert(candidate);
+                    if candidate.0 > best.0 {
+                        *best = candidate;
+                    }
+                }
+                // Skip this optional refinement for very large inventories.
+                if next.len() > 6000 {
+                    continue 'floor;
+                }
+            }
+            for (key, (income, parent, c)) in next {
+                states.insert(key, (income, trace.len()));
+                trace.push((parent, c));
+            }
+        }
+        if let Some(&(_, mut index)) = states
+            .iter()
+            .filter(|(key, _)| key.2 >= 0)
+            .map(|(_, val)| val)
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+        {
+            let mut plan = winner.plan.clone();
+            for c in plan.iter_mut().rev() {
+                (index, *c) = trace[index];
+            }
+            if plan != winner.plan {
+                plans.push(plan);
+            }
+        }
+    }
+    let mut candidates = pool.clone();
+    for plan in &plans {
+        candidates.screen(sites, plan.clone());
+    }
+    refine(&mut candidates, sites, start, deadline);
+    for e in candidates.elites.iter().filter_map(|es| es.first()) {
+        if !plans.contains(&e.plan) {
+            plans.push(e.plan.clone());
+        }
+    }
+    plans
 }

@@ -115,12 +115,15 @@ cargo run --release -- extract export --system Corvus --out-dir workspace/out/ex
 
 ## Architecture
 
-The full Pareto search (`solver/decomp/frontier.rs`) maintains a population
-for each sampled stability and defense target. It screens settled layouts
-using pooled supply, refines pairs of colonies, and schedules promising plans
-against one shared balance. Every feasible prefix competes for all targets it
-meets. Only actual schedules can win. Replaying a winner must reproduce the
-reported income, safety metrics and elapsed months.
+The full Pareto search (`solver/decomp/frontier.rs`) keeps a population
+for each sampled stability and defense target. The projection stage
+(`frontier/projection.rs`) screens settled layouts using pooled supply,
+refines pairs of colonies and uses a multiple-choice knapsack to reallocate
+cores and story points. Marginal income and rounded defense guide that step.
+The scheduler (`frontier/schedule.rs`) tests build orders against one shared
+balance. Each observed prefix competes for every target it meets. Only
+actual schedules can win. Replaying a winner must reproduce the reported
+income, safety metrics and elapsed months.
 
 Single-objective search (`solver/decomp.rs`) separates `SystemPlan` choices
 from scheduling. It climbs or evolves plans and simulates their actions

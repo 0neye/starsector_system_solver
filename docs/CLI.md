@@ -94,8 +94,9 @@ The default `--solve` search shares one budget across the whole system. It
 screens colony layouts using pooled commodity markets and tests promising
 plans against the build queues, cash flow and available upgrades. Each
 schedule competes for every target it meets. The solver replays the winning
-action sequences before reporting them. A time cutoff can leave some targets
-unreached. These are the best plans found, with no guarantee of a global optimum.
+action sequences after the search finishes. This verification takes a little
+extra time. A cutoff can leave some targets unreached. The solver reports
+the best plans it finds, with no guarantee of a global optimum.
 
 The goal search uses a deterministic climb. `--maximize` evolves plans for one
 objective. Set `SYSTEM_SOLVER_PLAN=climb` for an explicit hill-climb comparison.

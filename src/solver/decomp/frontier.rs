@@ -762,6 +762,11 @@ pub(crate) fn search(
     if !scheduler.stopped() && !best.matches_projection(&templates) {
         scheduler.reorder(&mut best, &initial);
     }
+    if !scheduler.stopped() {
+        let mix = projection::regroup(&templates, &mut sites, balance, start, deadline);
+        scheduler.reserve_funds = false;
+        scheduler.batch(&mut best, mix, &initial);
+    }
     progress::emit(SolverPhase::Replaying);
     best.points(&initial, settings)
 }
