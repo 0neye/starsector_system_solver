@@ -431,15 +431,28 @@ impl Site {
     ) {
         let mut rng = Rng::new(self.hash);
         let mut menu = Vec::new();
-        for budget in [
-            Balance::new(0., 0, 0),
-            Balance::new(
-                0.,
-                balance.story_points().min(2),
-                balance.alpha_cores().min(1),
-            ),
-            balance.clone(),
-        ] {
+        // Include colonies that need only a core or only an improvement.
+        // The best use of those two resources may be on different planets.
+        let first = improvement_story_point_cost(0);
+        let mut budgets = vec![Balance::new(0., 0, 0)];
+        let improve = settings.include_industry_upgrades && balance.story_points() >= first;
+        let admin = balance.alpha_cores() > 0;
+        if improve {
+            budgets.push(Balance::new(0., first, 0));
+        }
+        if admin {
+            budgets.push(Balance::new(0., 0, 1));
+        }
+        if improve && admin {
+            budgets.push(Balance::new(0., first, 1));
+        }
+        if balance.alpha_cores() > 1
+            || (improve && balance.story_points() >= first + improvement_story_point_cost(1))
+            || !balance.colony_items().is_empty()
+        {
+            budgets.push(balance.clone());
+        }
+        for budget in budgets {
             if should_stop(start, deadline) {
                 break;
             }
@@ -457,7 +470,7 @@ impl Site {
                 allocate(&mut seed, slice, &budget, settings, &mut rng);
                 pool.screen(slice, seed);
             }
-            for i in 0..5200 {
+            for i in 0..5500 {
                 if should_stop(start, deadline) {
                     break;
                 }
@@ -1063,6 +1076,7 @@ fn record(eval: &mut Evaluation, state: &State, month: i32) {
 /// candidate. Each worker owns its copy of the mutable starting state.
 struct Scheduler<'a> {
     hashes: &'a [u64],
+    reserve_funds: bool,
     horizon: i32,
     settings: SolverSettings,
     start: Instant,
@@ -1109,7 +1123,7 @@ impl Scheduler<'_> {
                 break;
             }
             let mut next_cost = f64::INFINITY;
-            for task in &mut tasks {
+            'tasks: for task in &mut tasks {
                 let h = task.hash;
                 if !state.system().planets()[&h].has_colony() {
                     let reserve = if !task.plan.rush
@@ -1139,19 +1153,26 @@ impl Scheduler<'_> {
                         break;
                     }
                     let free_slot = p.can_add_industry();
-                    let Some(k) = task.pending.iter().position(|&f| {
+                    let mut next = None;
+                    for (k, &f) in task.pending.iter().enumerate() {
                         let data = &FACILITY_DATA[&f];
                         if data.build_time.div_ceil(30) as i32 > horizon - month
                             || p.build_status(f, data, free_slot) != BuildStatus::Ready
                         {
-                            return false;
+                            continue;
                         }
-                        if state.balance().credits() < data.build_cost as f64 {
-                            next_cost = next_cost.min(data.build_cost as f64);
-                            return false;
+                        if state.balance().credits() >= data.build_cost as f64 {
+                            next = Some(k);
+                            break;
                         }
-                        true
-                    }) else {
+                        next_cost = next_cost.min(data.build_cost as f64);
+                        if self.reserve_funds && task.plan.rush {
+                            // Let this priority project accumulate cash before
+                            // any cheaper work can draw from the same balance.
+                            break 'tasks;
+                        }
+                    }
+                    let Some(k) = next else {
                         break;
                     };
                     let f = task.pending.remove(k);
@@ -1259,8 +1280,9 @@ pub(crate) fn search(
     let mut sites: Vec<_> = order.into_iter().map(|(_, s)| s).collect();
     let hashes: Vec<_> = sites.iter().map(|s| s.hash).collect();
     let n = sites.len();
-    let scheduler = Scheduler {
+    let mut scheduler = Scheduler {
         hashes: &hashes,
+        reserve_funds: false,
         horizon,
         settings,
         start,
@@ -1377,38 +1399,53 @@ pub(crate) fn search(
     progress::emit(SolverPhase::Polishing);
     // Give the queue a chance to shorten ties even when every projected
     // target is immediately reachable. Hard cases get a longer search.
-    let mut stall = 0;
-    for round in 0..750 {
-        if scheduler.stopped()
-            || stall > 125
-            || (projected_fully && round >= 25 && schedules.matches_projection(&templates))
-        {
-            break;
-        }
-        let mut next = Vec::with_capacity(BATCH);
-        for j in 0..2 * BATCH {
-            let p = offspring(
-                &schedules,
-                (round + j) % N,
-                &sites,
-                balance,
-                settings,
-                &mut rng,
-                true,
-            );
-            if seen.insert(p.clone()) {
-                next.push(p);
-            }
-            if next.len() == BATCH {
+    let seed_schedules = schedules;
+    let mut best = Archive::default();
+    for (reserve_funds, rounds) in [(false, 750), (true, 500)] {
+        scheduler.reserve_funds = reserve_funds;
+        let mut schedules = seed_schedules.clone();
+        let mut stall = 0;
+        for round in 0..rounds {
+            if scheduler.stopped()
+                || stall > 125
+                || (projected_fully && round >= 25 && schedules.matches_projection(&templates))
+            {
                 break;
             }
+            let mut next = Vec::with_capacity(BATCH);
+            for j in 0..2 * BATCH {
+                let p = offspring(
+                    &schedules,
+                    (round + j) % N,
+                    &sites,
+                    balance,
+                    settings,
+                    &mut rng,
+                    true,
+                );
+                if seen.insert(p.clone()) {
+                    next.push(p);
+                }
+                if next.len() == BATCH {
+                    break;
+                }
+            }
+            if scheduler.batch(&mut schedules, next, &initial) {
+                stall = 0;
+            } else {
+                stall += 1;
+            }
         }
-        if scheduler.batch(&mut schedules, next, &initial) {
-            stall = 0;
-        } else {
-            stall += 1;
+        for entry in schedules.elites.iter().filter_map(|v| v.first()) {
+            best.keep(entry.clone());
         }
+        if scheduler.stopped() || best.matches_projection(&templates) {
+            break;
+        }
+        // Retry from the seeds with a different purchasing policy. An
+        // identical portfolio can produce a different schedule in this pass.
+        seen.clear();
     }
     progress::emit(SolverPhase::Replaying);
-    schedules.points(&initial, settings)
+    best.points(&initial, settings)
 }
