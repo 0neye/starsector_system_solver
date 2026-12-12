@@ -15,6 +15,26 @@ fn test_state() -> State {
 }
 
 #[test]
+fn event_wait_stops_at_completion_and_round_trips() {
+    let mut state = test_state();
+    let h = *state.system().planets().keys().next().unwrap();
+    state.apply_action_raw(&Action::Colonize(h), false);
+    state.apply_action_raw(&Action::Wait(1), false);
+    state.apply_action_raw(&Action::AddFacility(h, FacilityType::GroundDefenses), false);
+    let before = state.clone();
+    let mut monthly = before.clone();
+    for _ in 0..2 {
+        monthly.apply_action_raw(&Action::Wait(1), false);
+    }
+    assert_eq!(state.wait_until_change(12), 2);
+    assert_eq!(state.action_log().last(), Some(&Action::Wait(2)));
+    assert_eq!(state.get_deep_hash(), monthly.get_deep_hash());
+    state.undo_last_action(false);
+    assert_eq!(state.action_log(), before.action_log());
+    assert_eq!(state.get_deep_hash(), before.get_deep_hash());
+}
+
+#[test]
 fn nonfinite_polish_overrides_use_the_default() {
     let key = "SYSTEM_SOLVER_TEST_POLISH_FRAC";
     for value in ["NaN", "inf", "-inf", "invalid"] {

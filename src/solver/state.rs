@@ -528,45 +528,68 @@ impl State {
                     .set_has_colony(true);
             }
             Action::Wait(months) => {
-                let credits_before = self.balance.credits();
-                let mut wait_undo = WaitUndoRecord {
-                    credits_delta: 0.0,
-                    planet_snapshots: Vec::new(),
-                };
-
-                for planet in self.system.planets().values() {
-                    if !planet.has_colony() {
-                        continue;
-                    }
-                    wait_undo
-                        .planet_snapshots
-                        .push((planet.name_hash(), planet.snapshot_wait_state()));
-                }
-
-                // Advance all colonies month-major so commodity market shares
-                // (pooled across colonies) are correct at every monthly
-                // boundary, and accrue system-level net income. Months where
-                // no colony's income inputs changed reuse the last figure.
-                let mut last_net = 0.0;
-                for month in 0..*months {
-                    let mut changed = month == 0;
-                    for planet in self.system.planets_mut().values_mut() {
-                        changed |= planet.advance_month();
-                    }
-                    if changed {
-                        let (gross, upkeep) = self.system.gross_income_and_upkeep();
-                        last_net = gross - upkeep;
-                    }
-                    self.balance.add_credits(last_net);
-                    if debug {
-                        println!("WAIT month {}: system net {:.2}", month + 1, last_net);
-                    }
-                }
-
-                wait_undo.credits_delta = self.balance.credits() - credits_before;
-                self.wait_undo_stack.push(wait_undo);
+                self.advance_time(*months, false, debug);
             }
         }
+    }
+
+    /// Advance a freshly scored schedule to the next change in growth tier,
+    /// construction or free-port maturity, or the scheduler's affordability
+    /// limit. Record one ordinary reversible Wait for exactly those months.
+    pub(super) fn wait_until_change(&mut self, limit: u32) -> u32 {
+        let (elapsed, gross, net) = self.advance_time(limit, true, false);
+        self.action_log.push(Action::Wait(elapsed));
+        self.balance.update_income(gross, net);
+        elapsed
+    }
+
+    fn advance_time(&mut self, months: u32, until_event: bool, debug: bool) -> (u32, f64, f64) {
+        let credits_before = self.balance.credits();
+        let mut wait_undo = WaitUndoRecord {
+            credits_delta: 0.0,
+            planet_snapshots: Vec::with_capacity(self.system.planets().len()),
+        };
+
+        for planet in self.system.planets().values() {
+            if !planet.has_colony() {
+                continue;
+            }
+            wait_undo
+                .planet_snapshots
+                .push((planet.name_hash(), planet.snapshot_wait_state()));
+        }
+
+        // Advance all colonies month-major so commodity market shares
+        // (pooled across colonies) are correct at every monthly
+        // boundary, and accrue system-level net income. Months where
+        // no colony's income inputs changed reuse the last figure.
+        let mut last_gross = self.balance.gross_income();
+        let mut last_net = self.balance.net_income();
+        let mut elapsed = 0;
+        for month in 0..months {
+            let mut changed = false;
+            for planet in self.system.planets_mut().values_mut() {
+                changed |= planet.advance_month();
+            }
+            // Scoring callers can have stale balance income on entry.
+            if changed || (!until_event && month == 0) {
+                let (gross, upkeep) = self.system.gross_income_and_upkeep();
+                last_gross = gross;
+                last_net = gross - upkeep;
+            }
+            self.balance.add_credits(last_net);
+            elapsed += 1;
+            if changed && until_event {
+                break;
+            }
+            if debug {
+                println!("WAIT month {}: system net {:.2}", month + 1, last_net);
+            }
+        }
+
+        wait_undo.credits_delta = self.balance.credits() - credits_before;
+        self.wait_undo_stack.push(wait_undo);
+        (elapsed, last_gross, last_net)
     }
 
     pub fn undo_last_action(&mut self, debug: bool) {
