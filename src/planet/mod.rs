@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
+use std::sync::Arc;
 
 use crate::constants::{AdminType, Resource};
 use crate::constants::{
@@ -123,9 +124,10 @@ pub(crate) enum BuildStatus {
 
 #[derive(Debug, Clone)]
 pub struct Planet {
-    name: String,
+    // Names and deposit data are immutable across every simulated timeline.
+    name: Arc<str>,
     name_hash: u64,
-    properties: FxHashMap<String, f64>,
+    properties: Arc<FxHashMap<String, f64>>,
     property_cache: PlanetPropertyCache,
     facilities: Vec<Facility>,
     hazard_rating: f64,
@@ -248,9 +250,9 @@ impl Planet {
         let name_hash = Self::_get_planet_name_hash(&name);
 
         Self {
-            name,
+            name: name.into(),
             name_hash,
-            properties,
+            properties: Arc::new(properties),
             property_cache,
             facilities,
             hazard_rating,
@@ -416,14 +418,10 @@ impl Planet {
         self.invalidate_income_cache();
 
         // Check if this is an upgrade by looking at requirements
-        if let (Some(data), Some(reqs)) = (
-            FACILITY_DATA.get(&facility_type),
-            FACILITY_REQUIREMENTS.get(&facility_type),
-        ) {
-            for req_facility in &reqs.facilities {
-                if let Some(fac) = self.get_facility_mut(*req_facility) {
-                    _ = fac.swap_raw_w_data(facility_type, data, false);
-                    return true;
+        if let Some(reqs) = FACILITY_REQUIREMENTS.get(&facility_type) {
+            for previous in &reqs.facilities {
+                if let Some(fac) = self.get_facility_mut(*previous) {
+                    return fac.swap_raw(facility_type, false).is_some();
                 }
             }
         }
@@ -450,10 +448,7 @@ impl Planet {
             for down_type in &reqs.facilities {
                 let down_type = *down_type;
                 if let Some(fac) = self.get_facility_mut(facility_type) {
-                    if fac
-                        .swap_raw_w_data(down_type, FACILITY_DATA.get(&down_type).unwrap(), true)
-                        .is_some()
-                    {
+                    if fac.swap_raw(down_type, true).is_some() {
                         return true;
                     }
                 }

@@ -1,7 +1,8 @@
+use lazy_static::lazy_static;
 use nohash_hasher::BuildNoHashHasher;
 use rustc_hash::FxHashMap;
-use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::constants::{
     ColonyItem, FacilityData, FacilityType, Resource, ResourceAmount, ResourceGetter,
@@ -19,15 +20,54 @@ pub struct Facility {
     improvements: bool,
     alpha_core: bool,
     colony_item: Option<ColonyItem>,
-    base_production: HashMap<Resource, ResourceAmount, BuildNoHashHasher<u8>>,
-    base_demands: HashMap<Resource, ResourceAmount, BuildNoHashHasher<u8>>,
-    production_cache: RefCell<ProductionCache>,
-    upkeep_formula: fn(u32) -> f64,
-    base_accessibility_bonus: f64,
-    base_stability_bonus: i32,
-    base_defense_multiplier: f64,
-    base_income_multiplier: f64,
+    base: Arc<FacilityBase>,
+}
+
+// The resource tables and effects are constant across every copy of a
+// facility. Build their indexes once for all search states.
+#[derive(Debug)]
+struct FacilityBase {
+    production: HashMap<Resource, ResourceAmount, BuildNoHashHasher<u8>>,
+    demands: HashMap<Resource, ResourceAmount, BuildNoHashHasher<u8>>,
+    build_time: i32,
+    upkeep: fn(u32) -> f64,
+    accessibility_bonus: f64,
+    stability_bonus: i32,
+    defense_multiplier: f64,
+    income_multiplier: f64,
     is_structure: bool,
+}
+
+impl FacilityBase {
+    fn new(data: &FacilityData) -> Self {
+        Self {
+            production: data
+                .production
+                .iter()
+                .map(|r| (r.resource, r.clone()))
+                .collect(),
+            demands: data
+                .demands
+                .iter()
+                .map(|r| (r.resource, r.clone()))
+                .collect(),
+            build_time: data.build_time as i32,
+            upkeep: data.base_upkeep_formula,
+            accessibility_bonus: data.accessibility_bonus,
+            stability_bonus: data.stability_bonus,
+            defense_multiplier: data.defense_multiplier,
+            income_multiplier: data.income_multiplier,
+            is_structure: data.is_structure,
+        }
+    }
+}
+
+lazy_static! {
+    static ref BASES: HashMap<FacilityType, Arc<FacilityBase>, BuildNoHashHasher<u8>> =
+        FACILITY_DATA
+            .iter()
+            .map(|(&kind, data)| (kind, Arc::new(FacilityBase::new(data))))
+            .collect();
 }
 
 impl PartialEq for Facility {
@@ -38,11 +78,11 @@ impl PartialEq for Facility {
             && self.improvements == other.improvements
             && self.alpha_core == other.alpha_core
             && self.colony_item == other.colony_item
-            && self.is_structure == other.is_structure
-            && self.base_accessibility_bonus == other.base_accessibility_bonus
-            && self.base_stability_bonus == other.base_stability_bonus
-            && self.base_defense_multiplier == other.base_defense_multiplier
-            && self.base_income_multiplier == other.base_income_multiplier
+            && self.base.is_structure == other.base.is_structure
+            && self.base.accessibility_bonus == other.base.accessibility_bonus
+            && self.base.stability_bonus == other.base.stability_bonus
+            && self.base.defense_multiplier == other.base.defense_multiplier
+            && self.base.income_multiplier == other.base.income_multiplier
     }
 }
 
@@ -52,68 +92,34 @@ impl Hash for Facility {
         self.improvements.hash(state);
         self.alpha_core.hash(state);
         self.colony_item.hash(state);
-        self.base_stability_bonus.hash(state);
-        self.is_structure.hash(state);
+        self.base.stability_bonus.hash(state);
+        self.base.is_structure.hash(state);
         self.current_build_days.hash(state);
         self.total_build_days.hash(state);
 
         // Hash f64 values by converting them to bits
-        self.base_accessibility_bonus.to_bits().hash(state);
-        self.base_defense_multiplier.to_bits().hash(state);
-        self.base_income_multiplier.to_bits().hash(state);
+        self.base.accessibility_bonus.to_bits().hash(state);
+        self.base.defense_multiplier.to_bits().hash(state);
+        self.base.income_multiplier.to_bits().hash(state);
 
-        // NOTE: base_production / base_demands / upkeep_formula are uniquely
+        // NOTE: production / demands / upkeep are uniquely
         // determined by facility_type, so they are intentionally not hashed
         // (hashing the fn pointers inside them is unreliable anyway).
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
-struct ProductionCache {
-    size: u32,
-    is_free_port: bool,
-    improvements: bool,
-    alpha_core: bool,
-    colony_item: Option<ColonyItem>,
-    is_built: bool, // Track if facility is complete (build_days <= 0)
-    cached_production: HashMap<Resource, f64, BuildNoHashHasher<u8>>,
-}
-
 impl Facility {
     pub fn new(facility_type: FacilityType) -> Option<Self> {
-        let mut base_production = HashMap::with_hasher(BuildNoHashHasher::default());
-        let mut base_demands = HashMap::with_hasher(BuildNoHashHasher::default());
-
-        if let Some(facility_data) = FACILITY_DATA.get(&facility_type) {
-            for production in &facility_data.production {
-                base_production.insert(production.resource, production.clone());
-            }
-            for demand in &facility_data.demands {
-                base_demands.insert(demand.resource, demand.clone());
-            }
-
-            let facility = Self {
-                facility_type,
-                current_build_days: facility_data.build_time as i32,
-                improvements: false,
-                alpha_core: false,
-                colony_item: None,
-                base_production,
-                base_demands,
-                production_cache: RefCell::new(ProductionCache::default()),
-                upkeep_formula: facility_data.base_upkeep_formula,
-                base_accessibility_bonus: facility_data.accessibility_bonus,
-                base_stability_bonus: facility_data.stability_bonus,
-                base_defense_multiplier: facility_data.defense_multiplier,
-                base_income_multiplier: facility_data.income_multiplier,
-                is_structure: facility_data.is_structure,
-                total_build_days: facility_data.build_time as i32,
-            };
-
-            Some(facility)
-        } else {
-            None
-        }
+        let base = BASES.get(&facility_type)?;
+        Some(Self {
+            facility_type,
+            current_build_days: base.build_time,
+            total_build_days: base.build_time,
+            improvements: false,
+            alpha_core: false,
+            colony_item: None,
+            base: Arc::clone(base),
+        })
     }
 
     pub fn facility_type(&self) -> &FacilityType {
@@ -125,7 +131,7 @@ impl Facility {
     }
 
     pub fn is_structure(&self) -> bool {
-        self.is_structure
+        self.base.is_structure
     }
 
     pub fn has_improvements(&self) -> bool {
@@ -209,40 +215,20 @@ impl Facility {
         data: &FacilityData,
         downgrade: bool,
     ) -> Option<&Self> {
-        self.facility_type = new_type;
-        if downgrade {
-            self.current_build_days = 0;
-            self.total_build_days = data.build_time as i32;
-        } else {
-            self.current_build_days = data.build_time as i32;
-            self.total_build_days = data.build_time as i32;
-        }
-
-        self.base_production = data
-            .production
-            .iter()
-            .map(|ra| (ra.resource, ra.clone()))
-            .collect();
-        self.base_demands = data
-            .demands
-            .iter()
-            .map(|ra| (ra.resource, ra.clone()))
-            .collect();
-        self.upkeep_formula = data.base_upkeep_formula;
-        self.base_accessibility_bonus = data.accessibility_bonus;
-        self.base_stability_bonus = data.stability_bonus;
-        self.base_defense_multiplier = data.defense_multiplier;
-        self.base_income_multiplier = data.income_multiplier;
-        self.is_structure = data.is_structure;
-
+        self.change_type(new_type, Arc::new(FacilityBase::new(data)), downgrade);
         Some(self)
     }
 
-    /// Upgrades/downgrades a facility in-place, doesn't check if it's possible
     pub fn swap_raw(&mut self, new_type: FacilityType, downgrade: bool) -> Option<&Self> {
-        let data = FACILITY_DATA.get(&new_type)?;
+        self.change_type(new_type, Arc::clone(BASES.get(&new_type)?), downgrade);
+        Some(self)
+    }
 
-        self.swap_raw_w_data(new_type, data, downgrade)
+    fn change_type(&mut self, kind: FacilityType, base: Arc<FacilityBase>, downgrade: bool) {
+        self.facility_type = kind;
+        self.current_build_days = if downgrade { 0 } else { base.build_time };
+        self.total_build_days = base.build_time;
+        self.base = base;
     }
 
     pub fn can_install_colony_item(
@@ -333,7 +319,7 @@ impl Facility {
 
     pub fn calculate_upkeep(&self, hazard_rating: f64, size: u32) -> f64 {
         // Upkeep costs are active while building
-        let mut upkeep = (self.upkeep_formula)(size);
+        let mut upkeep = (self.base.upkeep)(size);
         if self.alpha_core {
             upkeep *= 0.75; // 25% reduction for alpha core
         }
@@ -369,7 +355,7 @@ impl Facility {
             return 0.0;
         }
 
-        let mut bonus = self.base_accessibility_bonus;
+        let mut bonus = self.base.accessibility_bonus;
 
         // Add improvement bonus
         if self.improvements {
@@ -400,7 +386,7 @@ impl Facility {
             return 0;
         }
 
-        let mut bonus = self.base_stability_bonus;
+        let mut bonus = self.base.stability_bonus;
 
         // Add improvement bonus
         if self.improvements {
@@ -417,7 +403,7 @@ impl Facility {
             return 1.0;
         }
 
-        let mut multiplier = self.base_defense_multiplier;
+        let mut multiplier = self.base.defense_multiplier;
 
         // Add improvement bonus
         if self.improvements {
@@ -448,7 +434,7 @@ impl Facility {
             return 1.0;
         }
 
-        let mut multiplier = self.base_income_multiplier;
+        let mut multiplier = self.base.income_multiplier;
 
         // Add improvement bonus
         if self.improvements {
@@ -475,52 +461,11 @@ impl Facility {
     }
 
     pub fn production(&self) -> &HashMap<Resource, ResourceAmount, BuildNoHashHasher<u8>> {
-        &self.base_production
+        &self.base.production
     }
 
     pub fn demands(&self) -> &HashMap<Resource, ResourceAmount, BuildNoHashHasher<u8>> {
-        &self.base_demands
-    }
-
-    fn get_or_calculate_production(
-        &self,
-        resource: Resource,
-        size: u32,
-        bonus: f64,
-        is_free_port: bool,
-    ) -> f64 {
-        let mut production_cache = self.production_cache.borrow_mut();
-        let is_built = self.current_build_days <= 0;
-
-        // Check if cache is valid (all relevant state matches)
-        if production_cache.size == size
-            && production_cache.is_free_port == is_free_port
-            && production_cache.improvements == self.improvements
-            && production_cache.alpha_core == self.alpha_core
-            && production_cache.colony_item == self.colony_item
-            && production_cache.is_built == is_built
-        {
-            if let Some(&cached) = production_cache.cached_production.get(&resource) {
-                return cached;
-            }
-        } else {
-            // Cache is invalid, clear it
-            production_cache.cached_production.clear();
-        }
-
-        // Update cache state
-        production_cache.size = size;
-        production_cache.is_free_port = is_free_port;
-        production_cache.improvements = self.improvements;
-        production_cache.alpha_core = self.alpha_core;
-        production_cache.colony_item = self.colony_item;
-        production_cache.is_built = is_built;
-
-        let production = self.calculate_resource_production(resource, size, bonus, is_free_port);
-        production_cache
-            .cached_production
-            .insert(resource, production);
-        production
+        &self.base.demands
     }
 
     pub fn calculate_resource_production(
@@ -537,7 +482,8 @@ impl Facility {
             return 0.0;
         }
 
-        self.base_production
+        self.base
+            .production
             .get(&resource)
             .map(|resource_amount| {
                 let amount = (resource_amount.amount_formula)(size);
@@ -580,7 +526,7 @@ impl Facility {
         is_free_port: bool,
     ) -> FxHashMap<Resource, f64> {
         let mut result = FxHashMap::default();
-        for (resource, resource_amount) in &self.base_production {
+        for resource in self.base.production.keys() {
             let amount = self.calculate_resource_production(*resource, size, bonus, is_free_port);
             if amount > 0.0 {
                 result.insert(*resource, amount);
@@ -594,7 +540,7 @@ impl Facility {
             return 0.0;
         }
 
-        if let Some(resource_amount) = self.base_demands.get(&resource) {
+        if let Some(resource_amount) = self.base.demands.get(&resource) {
             let mut amount = (resource_amount.amount_formula)(size);
 
             // Apply reduction from alpha core
@@ -632,7 +578,7 @@ impl Facility {
         }
 
         let freeport = planet.is_free_port();
-        for resource in self.base_production.keys() {
+        for resource in self.base.production.keys() {
             // Skip resources with no market value (Crew and Marines)
             if resource.market_value() == 0 {
                 continue;
@@ -647,7 +593,7 @@ impl Facility {
             };
 
             let production =
-                self.get_or_calculate_production(*resource, size, deposit_bonus, freeport);
+                self.calculate_resource_production(*resource, size, deposit_bonus, freeport);
             if production > 0.0 {
                 production_units[*resource as usize] += production;
             }
@@ -678,8 +624,7 @@ impl Facility {
         let freeport = planet.is_free_port();
 
         // Calculate market share per resource
-        // let resources = self.base_production.keys().map(|r| *r).collect::<Vec<Resource>>();
-        for resource in self.base_production.keys() {
+        for resource in self.base.production.keys() {
             let market_value = resource.market_value() as f64;
             // Skip resources with no market value (Crew and Marines)
             if market_value == 0.0 {
@@ -695,7 +640,7 @@ impl Facility {
             };
 
             let production =
-                self.get_or_calculate_production(*resource, size, deposit_bonus, freeport);
+                self.calculate_resource_production(*resource, size, deposit_bonus, freeport);
 
             // Calculate income: production scaled by accessibility, divided by sector supply
             // to get market share, then multiplied by market value
@@ -811,30 +756,30 @@ impl Facility {
                 self.colony_item, other.colony_item
             ));
         }
-        // base_production / base_demands / upkeep_formula are determined by
+        // production / demands / upkeep are determined by
         // facility_type and contain fn pointers, which can't be compared reliably.
-        if self.base_accessibility_bonus != other.base_accessibility_bonus {
+        if self.base.accessibility_bonus != other.base.accessibility_bonus {
             differences.push(format!(
                 "Base accessibility bonus changed from {} to {}",
-                self.base_accessibility_bonus, other.base_accessibility_bonus
+                self.base.accessibility_bonus, other.base.accessibility_bonus
             ));
         }
-        if self.base_stability_bonus != other.base_stability_bonus {
+        if self.base.stability_bonus != other.base.stability_bonus {
             differences.push(format!(
                 "Base stability bonus changed from {} to {}",
-                self.base_stability_bonus, other.base_stability_bonus
+                self.base.stability_bonus, other.base.stability_bonus
             ));
         }
-        if self.base_defense_multiplier != other.base_defense_multiplier {
+        if self.base.defense_multiplier != other.base.defense_multiplier {
             differences.push(format!(
                 "Base defense multiplier changed from {} to {}",
-                self.base_defense_multiplier, other.base_defense_multiplier
+                self.base.defense_multiplier, other.base.defense_multiplier
             ));
         }
-        if self.base_income_multiplier != other.base_income_multiplier {
+        if self.base.income_multiplier != other.base.income_multiplier {
             differences.push(format!(
                 "Base income multiplier changed from {} to {}",
-                self.base_income_multiplier, other.base_income_multiplier
+                self.base.income_multiplier, other.base.income_multiplier
             ));
         }
 
