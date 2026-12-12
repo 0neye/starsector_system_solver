@@ -1,0 +1,254 @@
+//! Test portfolios against real construction queues and shared resources.
+
+use super::super::{stats, COLONIZE_COST};
+use super::*;
+use crate::constants::{AdminType, FACILITY_DATA};
+use crate::planet::BuildStatus;
+use rayon::prelude::*;
+use std::sync::atomic::Ordering::Relaxed;
+
+struct Task {
+    hash: u64,
+    plan: Colony,
+    pending: Vec<F>,
+}
+
+impl Task {
+    fn configure(&self, state: &mut State, settings: SolverSettings, built: Option<F>) {
+        let c = self.plan;
+        let h = self.hash;
+        if built.is_none() {
+            if !state.system().planets()[&h].has_hazard_pay() {
+                state.apply_action_raw(&Action::SetHazardPay(h, true), false);
+            }
+            if c.free_port && !state.system().planets()[&h].is_free_port() {
+                state.apply_action_raw(&Action::SetFreePort(h, true), false);
+            }
+            if c.cores & ADMIN != 0
+                && state.system().planets()[&h].admin() == AdminType::Base
+                && state.balance().alpha_cores() > 0
+            {
+                state.apply_action_raw(&Action::UpgradeAdmin(h), false);
+            }
+        }
+        if built.is_some_and(|f| (c.cores | c.improve) & bit(f) == 0) && c.items == 0 {
+            return;
+        }
+        let mut upgrades = Vec::new();
+        let p = &state.system().planets()[&h];
+        for f in p
+            .facilities()
+            .iter()
+            .filter(|f| built.map_or(true, |new| *f.facility_type() == new))
+        {
+            f.append_possible_actions(
+                p,
+                state.balance(),
+                settings.exclude_upgrades(),
+                &mut upgrades,
+            );
+        }
+        for action in upgrades {
+            let wanted = match action {
+                Action::AddImprovement(_, f) => {
+                    let n = state.system().planets()[&h].get_num_facility_improvements();
+                    c.improve & bit(f) != 0
+                        && state.balance().story_points() >= improvement_story_point_cost(n)
+                }
+                Action::AddAlphaCore(_, f) => {
+                    c.cores & bit(f) != 0 && state.balance().alpha_cores() > 0
+                }
+                Action::InstallItem(_, f, item) => {
+                    c.items & (1 << item as u8) != 0
+                        && state.balance().colony_items().contains_key(&item)
+                        && !state.system().planets()[&h]
+                            .get_facility(f)
+                            .unwrap()
+                            .has_colony_item()
+                }
+                _ => false,
+            };
+            if wanted {
+                state.apply_action_raw(&action, false);
+            }
+        }
+    }
+}
+
+pub(super) fn record(eval: &mut Evaluation, state: &State, month: i32) {
+    eval.observe(Outcome {
+        income: state.balance().net_income(),
+        stability: state.system().avg_stability(),
+        defense: state.system().avg_ground_defense(),
+        month,
+        // A different grouping of waits is still the same player effort.
+        moves: state.action_log().len() - eval.waits,
+        len: state.action_log().len(),
+    });
+}
+
+/// The live construction budget and ordering are shared across every
+/// candidate. Each worker owns its copy of the mutable starting state.
+pub(super) struct Scheduler<'a> {
+    pub(super) hashes: &'a [u64],
+    pub(super) reserve_funds: bool,
+    pub(super) horizon: i32,
+    pub(super) settings: SolverSettings,
+    pub(super) start: Instant,
+    pub(super) deadline: Duration,
+}
+
+impl Scheduler<'_> {
+    pub(super) fn stopped(&self) -> bool {
+        should_stop(self.start, self.deadline)
+    }
+
+    /// Schedule a portfolio without relying on the projection for legality,
+    /// affordability, or the income attached to a reported point.
+    fn simulate(&self, mut state: State, plan: &[Colony]) -> Evaluation {
+        let horizon = self.horizon;
+        let settings = self.settings;
+        let hashes = self.hashes;
+        let mut eval = Evaluation::default();
+        record(&mut eval, &state, 0);
+        if state.system().can_build_makeshift_comm_relay() {
+            state.apply_action_raw(&Action::BuildMakeshiftCommRelay, false);
+        }
+        let mut tasks: Vec<_> = hashes
+            .iter()
+            .zip(plan)
+            .filter(|(_, c)| c.active)
+            .map(|(&hash, &c)| Task {
+                hash,
+                plan: c,
+                pending: build_order(c).collect(),
+            })
+            .collect();
+        tasks.sort_by_key(|t| !t.plan.rush);
+        for task in &tasks {
+            if state.system().planets()[&task.hash].has_colony() {
+                task.configure(&mut state, settings, None);
+            }
+        }
+
+        let mut month = 0;
+        while month <= horizon {
+            record(&mut eval, &state, month);
+            if self.stopped() {
+                break;
+            }
+            let mut next_cost = f64::INFINITY;
+            'tasks: for task in &mut tasks {
+                let h = task.hash;
+                if !state.system().planets()[&h].has_colony() {
+                    let reserve = if !task.plan.rush
+                        && state.system().planets().values().any(Planet::has_colony)
+                    {
+                        300_000.0
+                    } else {
+                        0.0
+                    };
+                    if state.balance().credits() < COLONIZE_COST + reserve {
+                        next_cost = next_cost.min(COLONIZE_COST + reserve);
+                        continue;
+                    }
+                    state.apply_action_raw(&Action::Colonize(h), false);
+                    task.configure(&mut state, settings, None);
+                    record(&mut eval, &state, month);
+                }
+
+                loop {
+                    let p = &state.system().planets()[&h];
+                    if task.pending.is_empty() {
+                        break;
+                    }
+                    if !settings.allow_parallel_builds
+                        && p.facilities().iter().any(|f| f.remaining_build_days() > 0)
+                    {
+                        break;
+                    }
+                    let free_slot = p.can_add_industry();
+                    let mut next = None;
+                    for (k, &f) in task.pending.iter().enumerate() {
+                        let data = &FACILITY_DATA[&f];
+                        if data.build_time.div_ceil(30) as i32 > horizon - month
+                            || p.build_status(f, data, free_slot) != BuildStatus::Ready
+                        {
+                            continue;
+                        }
+                        if state.balance().credits() >= data.build_cost as f64 {
+                            next = Some(k);
+                            break;
+                        }
+                        next_cost = next_cost.min(data.build_cost as f64);
+                        if self.reserve_funds && task.plan.rush {
+                            // Let this priority project accumulate cash before
+                            // any cheaper work can draw from the same balance.
+                            break 'tasks;
+                        }
+                    }
+                    let Some(k) = next else {
+                        break;
+                    };
+                    let f = task.pending.remove(k);
+                    state.apply_action_raw(&Action::AddFacility(h, f), false);
+                    task.configure(&mut state, settings, Some(f));
+                    record(&mut eval, &state, month);
+                    if !settings.allow_parallel_builds {
+                        break;
+                    }
+                }
+            }
+            if month == horizon {
+                break;
+            }
+            let income = state.balance().net_income().floor();
+            let can_fund = income > 0. && next_cost.is_finite();
+            let changing = state.system().planets().values().any(|p| {
+                p.has_colony()
+                    && ((p.size() < 6 && p.calculate_growth_points(None) > 0)
+                        || (p.size() > 3 && p.calculate_growth_points(None) < 0)
+                        || (p.is_free_port() && p.current_free_port_bucket() < 2)
+                        || p.facilities().iter().any(|f| f.remaining_build_days() > 0))
+            });
+            if !changing && !can_fund {
+                break;
+            }
+            let mut limit = (horizon - month).min(12) as u32;
+            if can_fund {
+                let months = ((next_cost - state.balance().credits()) / income).ceil() as u32;
+                limit = limit.min(months.max(1));
+            }
+            month += state.wait_until_change(limit) as i32;
+            eval.waits += 1;
+        }
+        eval.actions = std::mem::take(state.action_log_mut());
+        eval
+    }
+
+    pub(super) fn batch(&self, archive: &mut Archive, plans: Vec<Plan>, initial: &State) -> bool {
+        if self.stopped() || plans.is_empty() {
+            return false;
+        }
+        let work: Vec<_> = plans
+            .into_iter()
+            .map(|plan| (initial.clone(), plan))
+            .collect();
+        let results: Vec<_> = work
+            .into_par_iter()
+            .filter_map(|(st, plan)| {
+                if self.stopped() {
+                    return None;
+                }
+                let eval = self.simulate(st, &plan);
+                Some((plan, eval))
+            })
+            .collect();
+        stats::RUN_PLAN_CALLS.fetch_add(results.len() as u64, Relaxed);
+        let mut updated = false;
+        for (p, e) in results {
+            updated |= archive.insert(p, e);
+        }
+        updated
+    }
+}

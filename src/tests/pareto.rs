@@ -133,6 +133,41 @@ fn frontier_respects_short_horizon_and_no_facility_upgrades() {
 }
 
 #[test]
+fn existing_colony_can_fund_builds_from_an_empty_balance() {
+    let mut planet = PlanetBuilder::new("Home")
+        .deposit("ores", 3.0)
+        .prop("accessibility percent", 100.0)
+        .build();
+    let settings = SolverSettings::default();
+    let balance = Balance::new(0., 0, 0);
+    let idle = solve_samples(
+        &single_planet_system(planet.clone()),
+        &balance,
+        24,
+        5000,
+        settings,
+    );
+    assert_eq!(idle.len(), 1);
+    assert_eq!(
+        (idle[0].kind, idle[0].floor, idle[0].income),
+        (FrontierKind::Defense, 0., 0.)
+    );
+    assert!(idle[0].actions.is_empty());
+
+    planet.set_has_colony(true);
+    planet.add_facility(crate::constants::FacilityType::Mining);
+    let start = State::new(balance, single_planet_system(planet));
+    let points = solve_samples(start.system(), start.balance(), 24, 5000, settings);
+    assert!(points
+        .iter()
+        .flat_map(|p| &p.actions)
+        .any(|a| matches!(a, Action::AddFacility(..))));
+    for point in &points {
+        check_replay(&start, settings, 24, point);
+    }
+}
+
+#[test]
 #[ignore = "uses process-global cancellation and progress; run alone"]
 fn cancelling_projection_preserves_scheduled_seeds() {
     use crate::solver::{cancel, progress, SolverPhase};

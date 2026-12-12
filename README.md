@@ -123,11 +123,12 @@ full CLI reference and workflow examples.
 
 ## How it works
 
-The solver factors the search into a plan level (per-planet decisions) and a
-schedule level (a greedy build-ASAP simulation that models shared resource
-contention across planets). Colony export income is pooled at system scope, so
-duplicate industries see diminishing returns. See [`CLAUDE.md`](CLAUDE.md) for
-the architecture and invariants.
+The Pareto solver searches all stability and defense targets together. It
+estimates which colony layouts work well together, then simulates construction
+orders with shared credits, upgrades and colony items. A schedule can win
+several targets at different months. The solver replays the winning sequences
+before reporting them. Colony exports share a system-wide market, so duplicate
+industries see diminishing returns. See [`CLAUDE.md`](CLAUDE.md) for details.
 
 ## Development
 
