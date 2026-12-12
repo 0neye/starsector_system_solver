@@ -731,7 +731,7 @@ impl Facility {
         actions
     }
 
-    pub(super) fn append_possible_actions(
+    pub(crate) fn append_possible_actions(
         &self,
         planet: &dyn PlanetConditionChecker,
         balance: &Balance,

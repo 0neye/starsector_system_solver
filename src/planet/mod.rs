@@ -114,6 +114,13 @@ impl PlanetPropertyCache {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BuildStatus {
+    Unavailable,
+    Blocked,
+    Ready,
+}
+
 #[derive(Debug, Clone)]
 pub struct Planet {
     name: String,
@@ -1239,6 +1246,30 @@ impl Planet {
         facilities
     }
 
+    /// Check the static and dynamic construction rules once for both
+    /// action enumeration and a scheduler with a specific build in mind.
+    pub(crate) fn build_status(
+        &self,
+        kind: FacilityType,
+        data: &FacilityData,
+        free_slot: bool,
+    ) -> BuildStatus {
+        if self.has_facility_or_upgrade(kind) || !self.meets_facility_requirements(kind) {
+            return BuildStatus::Unavailable;
+        }
+        let previous = FACILITY_REQUIREMENTS
+            .get(&kind)
+            .and_then(|req| req.facilities.iter().find_map(|f| self.get_facility(*f)));
+        // Only a structure -> industry upgrade consumes another slot.
+        if previous.is_some_and(|f| f.remaining_build_days() > 0)
+            || (!free_slot && !data.is_structure && previous.map_or(true, Facility::is_structure))
+        {
+            BuildStatus::Blocked
+        } else {
+            BuildStatus::Ready
+        }
+    }
+
     /// Get all possible actions for this planet
     pub fn get_possible_actions(&self, balance: &Balance, exclude_upgrades: bool) -> Vec<Action> {
         let num_actions_estimate = 4 + self.facilities.len() * 2;
@@ -1270,63 +1301,21 @@ impl Planet {
         let can_add_industry = self.can_add_industry();
         let mut wait_for_growth = false;
         for (facility_type, facility) in FACILITY_DATA.iter() {
-            if let Some(facility) = self.get_facility(*facility_type) {
-                continue;
-            }
-
-            // Check if we meet the requirements for this facility
-            if !self.meets_facility_requirements(*facility_type) {
-                continue;
-            }
-
-            // TODO; check if this is what's causing irreversiblity
-            // play with linear simulator; farming seems to disapear
-
-            // Check if this is an upgrade (any requirement matches an existing facility)
-            let upgrade_from = FACILITY_REQUIREMENTS.get(facility_type).and_then(|reqs| {
-                reqs.facilities
-                    .iter()
-                    .find_map(|req| self.get_facility(*req))
-            });
-
-            // Check if we already have an upgrade of this facility. This must
-            // follow the *whole* chain: a star fortress upgrades from a battle
-            // station which upgrades from an orbital station, so a planet that
-            // already has a star fortress must not be offered either lower tier
-            // again. A one-level check (only "does any facility directly require
-            // this one") misses that, and re-offers the orbital/battle station
-            // as a brand-new facility after the chain has topped out.
-            let has_upgrade = self
-                .facilities
-                .iter()
-                .any(|f| upgrade_predecessors(*f.facility_type()).contains(facility_type));
-
-            if has_upgrade {
-                continue;
-            }
-
-            // Determine if we can add this facility
-            let can_add = match upgrade_from {
-                // If it's an upgrade, check if we need a new industry slot
-                // And whether the old facility is done building
-                Some(old_facility) => {
-                    // Need industry slot if upgrading from structure to industry
-                    (!old_facility.is_structure() || facility.is_structure || can_add_industry)
-                        && old_facility.remaining_build_days() <= 0
+            match self.build_status(*facility_type, facility, can_add_industry) {
+                BuildStatus::Ready if balance.credits() >= facility.build_cost as f64 => {
+                    actions.push(Action::AddFacility(self.name_hash, *facility_type));
                 }
-                // Not an upgrade - normal structure/industry check
-                None => facility.is_structure || can_add_industry,
-            };
-
-            if can_add && balance.credits() >= facility.build_cost as f64 {
-                actions.push(Action::AddFacility(self.name_hash, facility_type.clone()));
-            } else if !facility.is_structure && !can_add_industry && !wait_for_growth {
-                wait_for_growth = true;
-                if let Some(days) = self.days_till_next_size(None, None) {
-                    if days > 0 {
-                        actions.push(Action::Wait(days.div_ceil(30)));
+                BuildStatus::Ready | BuildStatus::Blocked
+                    if !facility.is_structure && !can_add_industry && !wait_for_growth =>
+                {
+                    wait_for_growth = true;
+                    if let Some(days) = self.days_till_next_size(None, None) {
+                        if days > 0 {
+                            actions.push(Action::Wait(days.div_ceil(30)));
+                        }
                     }
                 }
+                _ => {}
             }
         }
 

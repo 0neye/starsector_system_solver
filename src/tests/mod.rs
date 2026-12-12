@@ -27,6 +27,7 @@ mod support;
 
 mod economy;
 mod facility;
+mod pareto;
 mod parser;
 mod planet;
 mod rank;

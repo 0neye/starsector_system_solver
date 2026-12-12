@@ -74,10 +74,13 @@ pub fn solve_pareto(
         balance,
         horizon,
         time_limit,
-        SolverSettings::legacy(include_industry_upgrades),
+        SolverSettings::legacy(include_industry_upgrades)
+            .with_plan_search(super::PlanSearch::Evolutionary),
     )
 }
 
+/// Search every stability and defense target with one wall-clock budget.
+/// The explicit climb and placement experiments solve targets individually.
 pub fn solve_pareto_with_settings(
     system: &System,
     balance: &Balance,
@@ -85,6 +88,21 @@ pub fn solve_pareto_with_settings(
     time_limit: u32,
     settings: SolverSettings,
 ) -> ParetoSolve {
+    assemble_solve(solve_samples(
+        system, balance, horizon, time_limit, settings,
+    ))
+}
+
+pub(crate) fn solve_samples(
+    system: &System,
+    balance: &Balance,
+    horizon: i32,
+    time_limit: u32,
+    settings: SolverSettings,
+) -> Vec<ParetoPoint> {
+    if settings.shared_frontier() {
+        return super::decomp::frontier::search(system, balance, horizon, time_limit, settings);
+    }
     let mut samples = Vec::new();
 
     let mut stability_warm = None;
@@ -173,7 +191,7 @@ pub fn solve_pareto_with_settings(
     samples.append(&mut stability_tail);
     samples.append(&mut defense_samples);
 
-    assemble_solve(samples)
+    samples
 }
 
 /// Quick-ranking variant of [`solve_pareto`]: a sparse floor grid (3 stability

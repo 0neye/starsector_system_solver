@@ -69,7 +69,7 @@ actions that reaches the requested goal in minimum time.
   balanced plan.
 - `--maximize <income|defense|stability>`: maximize one metric within the
   horizon while holding the other requested metrics as floors.
-- `--horizon <HORIZON>`: game-month horizon for `--maximize`. Default: `120`.
+- `--horizon <HORIZON>`: game-month horizon for `--solve` and `--maximize`. Default: `120`.
 
 `--solve` output includes stability and defense frontier points, then a
 recommended balanced tradeoff. Treat the frontiers as a map of possible
@@ -90,15 +90,17 @@ valid colony plan.
 - `--time-limit <TIME_LIMIT>`: hard wall-clock solver budget in milliseconds.
   Default: `25000`.
 
-If the time limit fires, the solver returns its best-so-far plan.
+The default `--solve` search shares one budget across the whole system. It
+screens colony layouts using pooled commodity markets and tests promising
+plans against the build queues, cash flow and available upgrades. Each
+schedule competes for every target it meets. The solver replays the winning
+action sequences before reporting them. A time cutoff can leave some targets
+unreached. These are the best plans found, with no guarantee of a global optimum.
 
-The default goal search (reach a threshold in minimum months) is deterministic
-whenever it finishes inside the budget — the result is identical on every
-machine and run. `--solve` and `--maximize` instead drive an evolutionary
-(genetic) plan search, which finds higher-income plans at equal budget on
-multi-planet systems but is wall-clock-bound: its result can vary run to run and
-machine to machine even within the budget. Set `SYSTEM_SOLVER_PLAN=climb` to fall
-back to the deterministic hill-climb for those modes.
+The goal search uses a deterministic climb. `--maximize` evolves plans for one
+objective. Set `SYSTEM_SOLVER_PLAN=climb` for an explicit hill-climb comparison.
+In that mode `--solve` runs separate warm-started searches and the time limit
+applies to each target. Cutoffs depend on machine speed and load.
 
 ### Ranking
 

@@ -52,18 +52,12 @@ pub enum FacilityUpgradePlacement {
 /// Which Level-1 plan-search driver to use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PlanSearch {
-    /// Deterministic best-improvement hill-climb over ranked seeds (the original
-    /// Level-1 driver). Bit-reproducible within the time budget on every machine.
-    #[default]
+    /// Deterministic best-improvement climbs over ranked seed plans.
     Climb,
-    /// Evolutionary (genetic) plan search: evolve a population of `SystemPlan`s
-    /// with per-planet crossover, then memetically polish the best with the
-    /// climb. Escapes the local optima the plain climb traps in on multi-planet
-    /// maximize problems (+income at equal budget), at the cost of
-    /// wall-clock-bound — hence machine-dependent — results even inside the
-    /// budget. Only engages for the full-profile maximize search (the production
-    /// `--solve`/`--maximize`/Pareto path); the reduced-budget ranking profiles
-    /// always climb so ranking stays fast and ordered.
+    /// Search the full Pareto frontier together, or evolve and polish a
+    /// population of plans for a single maximize objective. Reach goals
+    /// and reduced ranking profiles always use the deterministic climb.
+    #[default]
     Evolutionary,
 }
 
@@ -79,7 +73,7 @@ pub struct SolverSettings {
     /// same colony at the same time. Vanilla Starsector queues them one at a
     /// time per colony.
     pub allow_parallel_builds: bool,
-    /// Which Level-1 plan-search driver to use (full-profile maximize only).
+    /// Plan search for full Pareto and maximize solves.
     pub plan_search: PlanSearch,
 }
 
@@ -89,7 +83,7 @@ impl Default for SolverSettings {
             include_industry_upgrades: true,
             facility_upgrade_placement: FacilityUpgradePlacement::default(),
             allow_parallel_builds: false,
-            plan_search: PlanSearch::Climb,
+            plan_search: PlanSearch::default(),
         }
     }
 }
@@ -117,6 +111,14 @@ impl SolverSettings {
     pub fn with_plan_search(mut self, plan_search: PlanSearch) -> Self {
         self.plan_search = plan_search;
         self
+    }
+
+    /// Explicit greedy and late placement experiments use the individual
+    /// objective solver. The shared search allocates upgrades in the plan
+    /// and applies them as soon as the target facility exists.
+    pub(crate) fn shared_frontier(self) -> bool {
+        self.plan_search == PlanSearch::Evolutionary
+            && self.facility_upgrade_placement == FacilityUpgradePlacement::ReplayAsap
     }
 
     pub fn exclude_upgrades(self) -> bool {

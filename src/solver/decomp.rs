@@ -33,6 +33,8 @@
 //! Level-1 ranking ([`is_better`]) differ by [`Objective`]; the plan search,
 //! resource sharing and forced schedule are shared verbatim.
 
+pub(super) mod frontier;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -1240,7 +1242,7 @@ fn action_lookahead_score_reference(
 /// is, so planets contribute supply vectors and `SystemScoreInputs` applies
 /// the `value * modded / (sector + raw)` division once over the summed
 /// totals. This keeps the one-planet input swap exact.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct PlanetScoreInputs {
     direct_income: f64,
     total_upkeep: f64,
@@ -3403,7 +3405,7 @@ fn decomp_search_objective(
     // climbing the top-ranked few independently. Same fitness, ordering,
     // mutation operators and memetic polish (`lazy_hill_climb`) as the default
     // path. Engages only for full-profile maximize search when the settings
-    // request it (the production `--solve`/`--maximize`/Pareto path) or when the
+    // request it (the production single-objective maximize path) or when the
     // `SYSTEM_SOLVER_EA` env override opts in; reach mode and the reduced
     // ranking profiles always climb (determinism / ranking speed).
     let use_evolutionary = objective.metric().is_some()

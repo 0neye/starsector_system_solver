@@ -112,7 +112,7 @@ save. Pass `--db <path>` to override the database location.
 | `--rank` | Score and rank systems best-first |
 | `--rank-scope discovered` | Limit ranking to systems you've surveyed |
 | `--credits` / `--story-points` / `--alpha-cores` / `--item <NAME>` | Starting resources |
-| `--time-limit <MS>` | Hard wall-clock budget for the solve |
+| `--time-limit <MS>` | Wall-clock budget shared by all targets in the default Pareto solve |
 | `--no-industry-upgrades` | Disable story-point improvements and alpha-core installs |
 
 Subcommands: `extract` (parse/search/export saves), `locate` (find the game

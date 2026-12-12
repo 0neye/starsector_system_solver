@@ -105,7 +105,7 @@ struct Cli {
     #[arg(long = "item")]
     items: Vec<ColonyItem>,
 
-    /// Solver time budget in milliseconds
+    /// Solver time budget in milliseconds (shared across all targets for --solve)
     #[arg(long, default_value_t = 25_000)]
     time_limit: u32,
 
@@ -159,8 +159,7 @@ struct Cli {
     #[arg(long, value_parser = ["income", "defense", "stability"])]
     maximize: Option<String>,
 
-    /// Game-month horizon for `--maximize`: push the metric as high as possible
-    /// within this many months.
+    /// Months available to build colonies in --solve and --maximize.
     #[arg(long, default_value_t = 120)]
     horizon: i32,
 }
@@ -282,9 +281,9 @@ fn env_solver_settings(include_industry_upgrades: bool) -> SolverSettings {
     SolverSettings {
         include_industry_upgrades,
         facility_upgrade_placement: placement,
+        plan_search: solver::PlanSearch::Climb,
         allow_parallel_builds: std::env::var_os("SYSTEM_SOLVER_PARALLEL_BUILDS")
             .is_some_and(|value| !value.is_empty() && value != "0"),
-        ..Default::default()
     }
 }
 
@@ -1239,134 +1238,35 @@ fn main() -> Result<(), Box<dyn Error>> {
         let settings = env_solver_settings(std::env::var_os("SYSTEM_SOLVER_NO_UPGRADES").is_none())
             .with_plan_search(production_plan_search());
 
-        // Reuse the maximize-then-replay measurement and floor grids from the
-        // Pareto library so the CSV sweep and `--solve` can't drift apart. The
-        // sweep emits every raw sample (the Python plotter derives its own
-        // frontier), so it calls `measure_point` per floor rather than
-        // `solve_pareto`, which would only return frontier points.
+        // Emit all raw samples from the production solve. The plotter
+        // derives its own frontier before drawing the curves.
         use solver::decomp_stats;
-        use solver::pareto::{
-            measure_point_chained, FrontierKind, DEFENSE_FLOORS, STABILITY_FLOORS,
-        };
-
-        let report = |name: &str,
-                      kind: &str,
-                      floor: f64,
-                      point: Option<&solver::pareto::ParetoPoint>,
-                      secs: f64| {
-            if let Some(p) = point {
-                println!(
-                    "{name},{kind},{:.0},{:.1},{:.3},{:.3}",
-                    p.floor, p.income, p.stability, p.defense
-                );
-            }
-            if show_stats {
-                eprintln!("STATS {name} {kind} {floor:.0} {secs:.2}s");
-            }
-        };
-
         for name in names {
             let system = &systems[name];
             decomp_stats::reset();
             let system_start = std::time::Instant::now();
-
-            let mut stability_warm = None;
-            let first_stability = STABILITY_FLOORS[0];
-            let floors = Goal::new(f64::NEG_INFINITY, Some(0.0), Some(first_stability));
-            let t0 = std::time::Instant::now();
-            let first_point = measure_point_chained(
-                system,
-                &base_balance,
-                FrontierKind::Stability,
-                first_stability as f64,
-                &floors,
-                horizon,
-                time_limit,
-                settings,
-                &mut stability_warm,
-            );
-            let first_elapsed = t0.elapsed().as_secs_f64();
-            let defense_initial_warm = stability_warm.clone();
-
-            let stability_system = system.clone();
-            let stability_balance = base_balance.clone();
-            let defense_system = system.clone();
-            let defense_balance = base_balance.clone();
-            let (stability_tail, defense_points) = std::thread::scope(|scope| {
-                let stability_handle = scope.spawn(move || {
-                    cpu_affinity::prefer_performance_cores();
-
-                    let mut warm = stability_warm;
-                    let mut points = Vec::new();
-                    for stab in STABILITY_FLOORS.iter().copied().skip(1) {
-                        let floors = Goal::new(f64::NEG_INFINITY, Some(0.0), Some(stab));
-                        let t0 = std::time::Instant::now();
-                        let point = measure_point_chained(
-                            &stability_system,
-                            &stability_balance,
-                            FrontierKind::Stability,
-                            stab as f64,
-                            &floors,
-                            horizon,
-                            time_limit,
-                            settings,
-                            &mut warm,
-                        );
-                        points.push((stab as f64, point, t0.elapsed().as_secs_f64()));
-                    }
-                    points
-                });
-
-                let defense_handle = scope.spawn(move || {
-                    cpu_affinity::prefer_performance_cores();
-
-                    let mut warm = defense_initial_warm;
-                    let mut points = Vec::new();
-                    for def_floor in DEFENSE_FLOORS {
-                        let floors = Goal::new(f64::NEG_INFINITY, Some(def_floor), Some(0));
-                        let t0 = std::time::Instant::now();
-                        let point = measure_point_chained(
-                            &defense_system,
-                            &defense_balance,
-                            FrontierKind::Defense,
-                            def_floor,
-                            &floors,
-                            horizon,
-                            time_limit,
-                            settings,
-                            &mut warm,
-                        );
-                        points.push((def_floor, point, t0.elapsed().as_secs_f64()));
-                    }
-                    points
-                });
-
-                (
-                    stability_handle.join().expect("stability chain panicked"),
-                    defense_handle.join().expect("defense chain panicked"),
-                )
-            });
-
-            report(
-                name,
-                "stability",
-                first_stability as f64,
-                first_point.as_ref(),
-                first_elapsed,
-            );
-            for (floor, point, secs) in stability_tail {
-                report(name, "stability", floor, point.as_ref(), secs);
+            for p in
+                solver::pareto::solve_samples(system, &base_balance, horizon, time_limit, settings)
+            {
+                println!(
+                    "{name},{},{:.0},{:.1},{:.3},{:.3}",
+                    p.kind.as_str(),
+                    p.floor,
+                    p.income,
+                    p.stability,
+                    p.defense
+                );
             }
-            for (floor, point, secs) in defense_points {
-                report(name, "defense", floor, point.as_ref(), secs);
-            }
-
             if show_stats {
                 let total_elapsed = system_start.elapsed().as_secs_f64();
                 let (calls, hits, steps, cands, score_passes, seeds) = decomp_stats::snapshot();
-                eprintln!(
-                    "STATS-TOTAL {name} {total_elapsed:.2}s run_plan={calls} cache_hits={hits} sim_steps={steps} cand_scores={cands} score_passes={score_passes} seeds={seeds}"
-                );
+                if settings.shared_frontier() {
+                    eprintln!("STATS-TOTAL {name} {total_elapsed:.6}s projected={cands} scheduled={calls}");
+                } else {
+                    eprintln!(
+                        "STATS-TOTAL {name} {total_elapsed:.6}s run_plan={calls} cache_hits={hits} sim_steps={steps} cand_scores={cands} score_passes={score_passes} seeds={seeds}"
+                    );
+                }
             }
         }
         return Ok(());

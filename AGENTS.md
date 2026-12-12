@@ -37,9 +37,10 @@ SYSTEM_SOLVER_PARETO=1 cargo run > workspace/pareto.csv
 python plot_pareto_frontiers.py workspace/pareto.csv --output workspace/pareto_frontiers.png
 # Pareto sweep extras:
 #   SYSTEM_SOLVER_PARETO_SYSTEM=<substring>  limit the sweep to one system
-#   SYSTEM_SOLVER_STATS=1                    per-point timings + per-system search counters (stderr)
-#   SYSTEM_SOLVER_QUALITY=1                  slow max-quality reference config (full climb
-#                                            refresh; used to gate speed optimizations)
+#   SYSTEM_SOLVER_STATS=1                    per-system timing and search counts (stderr)
+#   SYSTEM_SOLVER_PARETO_MS=<ms>             system search budget (default 5000)
+#   SYSTEM_SOLVER_PLAN=climb                 individual warm-started searches (per-target budget)
+#   SYSTEM_SOLVER_QUALITY=1                  full refresh for the climb comparison
 #   SYSTEM_SOLVER_NO_UPGRADES=1              disable SP improvements / alpha-core installs
 #                                            (matches --no-industry-upgrades; also honored
 #                                            by the bound sweep)
@@ -59,11 +60,10 @@ SYSTEM_SOLVER_BOUND_MS=5000 cargo run   # budget per point
 Key CLI flags: `--income`, `--stability`, `--defense`, `--credits`, `--story-points`, `--alpha-cores`, `--item <NAME>` (repeatable), `--time-limit <MS>`, `--no-industry-upgrades`
 (SP improvements and industry/structure alpha cores are searched by default).
 
-`--time-limit` is a hard wall-clock deadline: the decomp climbs poll it (and the
-cooperative-cancel flag, `solver::cancel`) at node granularity and return their
-best-so-far plan when it fires. Results are deterministic only when the solve
-finishes inside the budget; a cutoff is machine-dependent and reported via
-`cutoff_occurred`.
+`--time-limit` bounds search time. The default Pareto solve shares one deadline
+across all targets. It keeps the best schedules found so far and replays the
+winners after search. Both search drivers poll `solver::cancel`. A time cutoff
+is machine-dependent. Single-objective results report `cutoff_occurred`.
 
 ```bash
 # Quick ranking: score every system with a reduced deterministic sweep (sparse
@@ -115,11 +115,17 @@ cargo run --release -- extract export --system Corvus --out-dir workspace/out/ex
 
 ## Architecture
 
-This solver finds the minimum-time (months) sequence of colony actions to reach an income/stability/defense goal in Starsector. The search space is factored into two levels:
+The full Pareto search (`solver/decomp/frontier.rs`) maintains a population
+for each sampled stability and defense target. It screens settled layouts
+using pooled supply, refines pairs of colonies, and schedules promising plans
+against one shared balance. Every feasible prefix competes for all targets it
+meets. Only actual schedules can win. Replaying a winner must reproduce the
+reported income, safety metrics and elapsed months.
 
-**Level 1 — Plan search** (`solver/decomp.rs`): Breadth-first over `SystemPlan`, which encodes per-planet decisions (colonize? free port? hazard pay? which facilities/improvements/cores/items?).
-
-**Level 2 — Schedule simulation** (`solver/decomp.rs:simulate_plan`): Given a fixed plan, uses a greedy "build ASAP, wait minimum interval" loop. A single `Wait(n)` advances all planets concurrently, correctly modeling shared resource contention (credits, story points, alpha cores).
+Single-objective search (`solver/decomp.rs`) separates `SystemPlan` choices
+from scheduling. It climbs or evolves plans and simulates their actions
+on a shared timeline. Reach mode minimizes months. Maximize mode keeps the
+best feasible metric within the horizon. Ranking uses its own reduced profiles.
 
 ### Key types
 
