@@ -253,6 +253,16 @@ impl Colony {
         }
     }
 
+    fn promote(&mut self, f: F) {
+        let slot = self
+            .first
+            .iter()
+            .position(|&v| v == Some(f))
+            .unwrap_or(self.first.len() - 1);
+        self.first[..=slot].rotate_right(1);
+        self.first[0] = Some(f);
+    }
+
     fn targets(self) -> u32 {
         // Place an upgrade on the earliest member of its chain. Upgrading
         // the facility preserves installed cores, improvements and items.
@@ -532,13 +542,7 @@ fn mutate(plan: &mut [Colony], sites: &[Site], rng: &mut Rng, schedule: bool) {
                 c.first = [None; 3];
             } else {
                 let f = actions[rng.below(actions.len())];
-                let slot = c
-                    .first
-                    .iter()
-                    .position(|&v| v == Some(f))
-                    .unwrap_or(c.first.len() - 1);
-                c.first[..=slot].rotate_right(1);
-                c.first[0] = Some(f);
+                c.promote(f);
             }
         }
         _ => {
@@ -754,6 +758,9 @@ pub(crate) fn search(
         // Retry from the seeds with a different purchasing policy. An
         // identical portfolio can produce a different schedule in this pass.
         seen.clear();
+    }
+    if !scheduler.stopped() && !best.matches_projection(&templates) {
+        scheduler.reorder(&mut best, &initial);
     }
     progress::emit(SolverPhase::Replaying);
     best.points(&initial, settings)

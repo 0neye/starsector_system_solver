@@ -226,6 +226,67 @@ impl Scheduler<'_> {
         eval
     }
 
+    // When the horizon or credits bind, an otherwise good plan can
+    // spend its last funds on the wrong project. Test moving or dropping
+    // each build from the winning schedules, keeping every gain.
+    pub(super) fn reorder(&mut self, best: &mut Archive, initial: &State) {
+        let mut seen = FxHashSet::default();
+        for _ in 0..2 {
+            let mut improved = false;
+            let winners = best.clone();
+            let mut trials = Vec::new();
+            for e in winners.elites.iter().filter_map(|v| v.first()) {
+                for (k, &c) in e.plan.iter().enumerate() {
+                    if !c.active {
+                        continue;
+                    }
+                    if self.stopped() {
+                        return;
+                    }
+                    let mut propose = |candidate| {
+                        let mut plan = e.plan.clone();
+                        plan[k] = candidate;
+                        if seen.insert(plan.clone()) {
+                            trials.push(plan);
+                        }
+                    };
+                    propose(Colony { rush: !c.rush, ..c });
+                    propose(Colony {
+                        free_port: !c.free_port,
+                        ..c
+                    });
+                    propose(Colony {
+                        defend: !c.defend,
+                        ..c
+                    });
+                    for f in build_order(c) {
+                        propose(Colony {
+                            build: c.build & !bit(f),
+                            ..c
+                        });
+                        let mut next = c;
+                        next.promote(f);
+                        if next != c {
+                            propose(next);
+                        }
+                    }
+                }
+            }
+            for chunk in trials.chunks(BATCH * 2) {
+                if self.stopped() {
+                    return;
+                }
+                for reserve in [false, true] {
+                    self.reserve_funds = reserve;
+                    improved |= self.batch(best, chunk.to_vec(), initial);
+                }
+            }
+            if !improved {
+                break;
+            }
+        }
+    }
+
     pub(super) fn batch(&self, archive: &mut Archive, plans: Vec<Plan>, initial: &State) -> bool {
         if self.stopped() || plans.is_empty() {
             return false;
