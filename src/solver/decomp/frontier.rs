@@ -12,7 +12,7 @@ use self::projection::{Seed, Site};
 use self::schedule::{record, Scheduler};
 use super::{should_stop, Rng};
 use crate::constants::FacilityType as F;
-use crate::planet::Planet;
+use crate::planet::{upgrade_predecessors, Planet};
 use crate::solver::pareto::{FrontierKind, ParetoPoint, DEFENSE_FLOORS, STABILITY_FLOORS};
 use crate::solver::{
     improvement_story_point_cost, progress, Action, Balance, SolverPhase, SolverSettings, State,
@@ -210,6 +210,13 @@ impl Archive {
 const fn bit(f: F) -> u32 {
     1 << f as u8
 }
+
+// A colony can already own a higher tier when the solve begins. All
+// tiers share the improvement and core allocation of the first one.
+fn upgrade_root(f: F) -> F {
+    upgrade_predecessors(f).last().copied().unwrap_or(f)
+}
+
 const ADMIN: u32 = 1 << 31;
 const INDUSTRIES: [F; 9] = [
     F::Mining,

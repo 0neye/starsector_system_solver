@@ -31,6 +31,9 @@ impl Task {
                 state.apply_unscored(&Action::UpgradeAdmin(h), false);
             }
         }
+        // New builds receive their upgrades at the start of the chain.
+        // At setup an existing facility may already be a later tier.
+        let target = |f| bit(if built.is_none() { upgrade_root(f) } else { f });
         if built.is_some_and(|f| (c.cores | c.improve) & bit(f) == 0) && c.items == 0 {
             return state.refresh_income();
         }
@@ -52,11 +55,11 @@ impl Task {
             let wanted = match action {
                 Action::AddImprovement(_, f) => {
                     let n = state.system().planets()[&h].get_num_facility_improvements();
-                    c.improve & bit(f) != 0
+                    c.improve & target(f) != 0
                         && state.balance().story_points() >= improvement_story_point_cost(n)
                 }
                 Action::AddAlphaCore(_, f) => {
-                    c.cores & bit(f) != 0 && state.balance().alpha_cores() > 0
+                    c.cores & target(f) != 0 && state.balance().alpha_cores() > 0
                 }
                 Action::InstallItem(_, f, item) => {
                     c.items & (1 << item as u8) != 0

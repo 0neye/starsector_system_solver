@@ -3,7 +3,6 @@
 use super::super::{stats, PlanetScoreInputs, SystemScoreInputs};
 use super::*;
 use crate::constants::{AdminType, ColonyItem};
-use crate::planet::upgrade_predecessors;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::sync::atomic::Ordering::Relaxed;
@@ -264,7 +263,7 @@ impl Site {
                 .into_iter()
                 .chain(build_order(c))
             {
-                let root = upgrade_predecessors(f).last().copied().unwrap_or(f);
+                let root = upgrade_root(f);
                 let Some(facility) = p.get_facility_mut(f) else {
                     continue;
                 };

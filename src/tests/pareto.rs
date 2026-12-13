@@ -173,6 +173,27 @@ fn existing_colony_can_fund_builds_from_an_empty_balance() {
 }
 
 #[test]
+fn upgraded_port_can_still_receive_the_planned_improvement() {
+    use crate::constants::FacilityType::{Megaport, Mining};
+    let mut planet = PlanetBuilder::new("Established")
+        .deposit("ores", 3.)
+        .prop("accessibility percent", 70.)
+        .build();
+    planet.set_has_colony(true);
+    planet.add_facility(Megaport);
+    planet.add_facility(Mining);
+    planet.wait(30, false);
+    let port = Action::AddImprovement(planet.name_hash(), Megaport);
+    let start = State::new(Balance::new(0., 14, 0), single_planet_system(planet));
+    let settings = SolverSettings::default();
+    let points = solve_samples(start.system(), start.balance(), 0, 5000, settings);
+    assert!(points.iter().any(|p| p.actions.contains(&port)));
+    for point in &points {
+        check_replay(&start, settings, 0, point);
+    }
+}
+
+#[test]
 #[ignore = "uses process-global cancellation and progress; run alone"]
 fn cancelling_projection_preserves_scheduled_seeds() {
     use crate::solver::{cancel, progress, SolverPhase};
