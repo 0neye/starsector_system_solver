@@ -288,7 +288,7 @@ impl Search<'_> {
     // At a high income floor a small change in colony count can make the
     // best average defense or stability jump. Explore those tradeoffs on
     // settled colonies before spending the budget on their build order.
-    fn project(&mut self, sites: &mut [Site], rng: &mut Rng) {
+    fn project(&mut self, sites: &mut [Site], rng: &mut Rng, limit: Duration) {
         let mut pool = Population::default();
         let consider = |pool: &mut Population, sites: &mut [Site], plan: &Plan| {
             let outcome = projection::project(sites, plan);
@@ -302,7 +302,6 @@ impl Search<'_> {
         if pool.leaders[0].is_empty() {
             return;
         }
-        let limit = self.scheduler.deadline.mul_f64(0.55);
         let mut stall = 0;
         for _ in 0..(160 * sites.len()) {
             if should_stop(self.scheduler.start, limit) || stall >= 80 {
@@ -435,11 +434,14 @@ impl Search<'_> {
 fn specialists(
     sites: &[Site],
     balance: &Balance,
-    settings: SolverSettings,
+    scheduler: &Scheduler,
     rng: &mut Rng,
 ) -> Vec<Plan> {
     let mut seeds = Vec::new();
     for i in 0..sites.len() {
+        if scheduler.stopped() {
+            break;
+        }
         for mode in 0..4 {
             let mut plan = Vec::new();
             for (k, site) in sites.iter().enumerate() {
@@ -459,7 +461,7 @@ fn specialists(
                 c.rush = true;
                 plan.push(c);
             }
-            allocate(&mut plan, sites, balance, settings, rng);
+            allocate(&mut plan, sites, balance, scheduler.settings, rng);
             seeds.push(plan);
         }
     }
@@ -512,6 +514,9 @@ pub(in crate::solver::decomp) fn search(
         nodes: 0,
         parents: Population::default(),
     };
+    // Hitting a phase budget also affects which plans made it into the
+    // population, even if the final schedule search converges early.
+    let mut cutoff_occurred = false;
     if !sites.is_empty() {
         let mut rng = Rng::new(0x5EED_C0DE_1234_9ABC);
         let mut templates = Archive::default();
@@ -519,7 +524,7 @@ pub(in crate::solver::decomp) fn search(
             .scheduler
             .seeds(&mut sites, balance, &mut templates, &mut rng);
         let mut random = Rng::new(0xF17E_57A7);
-        seeds.extend(specialists(&sites, balance, settings, &mut random));
+        seeds.extend(specialists(&sites, balance, &search.scheduler, &mut random));
         progress::emit(SolverPhase::ScoringSeeds);
         search.run(seeds);
         progress::emit(SolverPhase::Evolving);
@@ -535,7 +540,7 @@ pub(in crate::solver::decomp) fn search(
         {
             // A single target needs fewer general layouts. Spend the
             // remaining effort crossing its particular combination of floors.
-            projection::improve(
+            cutoff_occurred |= !projection::improve(
                 &mut sites,
                 &mut templates,
                 balance,
@@ -551,13 +556,9 @@ pub(in crate::solver::decomp) fn search(
             }
             search.run(layouts);
             if !search.scheduler.stopped() {
-                let more = projection::regroup(
-                    &templates,
-                    &mut sites,
-                    balance,
-                    start,
-                    deadline.mul_f64(0.60),
-                );
+                let limit = deadline.mul_f64(0.55);
+                let more = projection::regroup(&templates, &mut sites, balance, start, limit);
+                cutoff_occurred |= should_stop(start, limit);
                 search.run(more);
             }
         }
@@ -569,7 +570,9 @@ pub(in crate::solver::decomp) fn search(
                 target.metric == Some(Metric::Stability) && w.outcome.stability == 10.
             })
         {
-            search.project(&mut sites, &mut rng);
+            let limit = deadline.mul_f64(0.60);
+            search.project(&mut sites, &mut rng, limit);
+            cutoff_occurred |= should_stop(start, limit);
         }
         progress::emit(SolverPhase::Polishing);
         search.evolve(&sites, &mut random);
@@ -577,7 +580,7 @@ pub(in crate::solver::decomp) fn search(
     }
     let mut winner = search.winner?;
     winner.trim(&initial, &search.scheduler, target);
-    let cutoff_occurred = search.scheduler.stopped();
+    cutoff_occurred |= search.scheduler.stopped();
     progress::emit(SolverPhase::Replaying);
     let mut actions = state.action_log().clone();
     actions.extend(winner.outcome.replay(&winner.actions, &initial, settings));

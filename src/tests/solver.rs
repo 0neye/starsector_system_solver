@@ -997,6 +997,54 @@ fn maximize_stability_spends_instant_upgrades_at_month_zero() {
     assert_eq!(replay.balance().alpha_cores(), 0);
 }
 
+#[test]
+fn an_existing_colony_can_meet_the_goal_without_any_actions() {
+    let (mut colony, _) = colonized_state(PlanetBuilder::new("Established").build());
+    colony.apply_action_raw(&Action::Wait(12), false);
+    let income = colony.system().get_net_income();
+    assert_ne!(income, 0.);
+    let outcome = crate::solve::solve_goal_with_settings(
+        colony.system(),
+        &Balance::new(0., 0, 0),
+        &Goal::new(income, None, None),
+        10_000,
+        SolverSettings::default(),
+    )
+    .unwrap();
+    assert!(outcome.actions.is_empty());
+    assert_eq!(outcome.months, 0);
+    assert_eq!(outcome.achieved_income, income);
+}
+
+#[test]
+#[ignore = "uses process-global cancellation and progress; run alone"]
+fn cancelling_single_objectives_returns_funded_seeds() {
+    use crate::solver::{cancel, progress, SolverPhase};
+    let (base, _) = terran_base();
+    let goal = Goal::new(-100_000., Some(62.5), Some(5));
+    for maximize in [false, true] {
+        progress::set_sink(Box::new(|phase| {
+            if phase == SolverPhase::Evolving {
+                cancel::request();
+            }
+        }));
+        let mut state = base.clone();
+        let result = if maximize {
+            decomp_search_maximize(&mut state, Metric::Defense, &goal, 24, 30_000, true)
+        } else {
+            decomp_search(&mut state, &goal, 30_000, true)
+        };
+        progress::clear();
+        let cancelled = cancel::is_cancelled();
+        cancel::clear();
+        let result = result.unwrap();
+        assert!(cancelled && result.cutoff_occurred);
+        let log = result.solution.unwrap();
+        assert_eq!(sum_wait_months(&log), result.cost);
+        assert!(replay_satisfies(&base, &log, &goal));
+    }
+}
+
 /// The `time_limit` argument is a hard wall-clock deadline: a maximize solve
 /// on a real multi-planet system given a tiny budget must return within
 /// seconds (seed generation/scoring plus one poll interval), not run minutes

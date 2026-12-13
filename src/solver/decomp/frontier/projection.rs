@@ -461,6 +461,7 @@ pub(super) fn improve(
             s.populate(balance, settings, start, local_limit)
         }
     });
+    let populated = !should_stop(start, local_limit);
     let islands: Vec<_> = (0..POPULATIONS)
         .take_while(|_| !should_stop(start, projection_limit))
         .map(|i| {
@@ -497,7 +498,7 @@ pub(super) fn improve(
             (screened, local)
         })
         .collect();
-    let projected_fully = !should_stop(start, projection_limit);
+    let projected_fully = populated && !should_stop(start, projection_limit);
     let mut screened = 0;
     for (count, pop) in results {
         screened += count;

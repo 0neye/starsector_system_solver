@@ -92,7 +92,7 @@ fn replay_outcome(mut replay: State, months: i32, actions: Vec<Action>) -> Optio
     }
     Some(SolveOutcome {
         months,
-        achieved_income: replay.balance().net_income(),
+        achieved_income: replay.system().get_net_income(),
         achieved_stability: replay.system().avg_stability(),
         achieved_defense: replay.system().avg_ground_defense(),
         actions,

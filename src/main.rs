@@ -323,7 +323,7 @@ fn test_maximize(
         );
         println!(
             "    income={:.0}  stability={:.1}  defense={:.1}",
-            replay.balance().net_income(),
+            replay.system().get_net_income(),
             replay.system().avg_stability(),
             replay.system().avg_ground_defense(),
         );
