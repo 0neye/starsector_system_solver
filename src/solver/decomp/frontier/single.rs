@@ -1,7 +1,8 @@
 //! Optimize one objective on the shared construction timeline.
 
-use super::super::Objective;
+use super::super::{Objective, COLONIZE_COST};
 use super::*;
+use crate::constants::FACILITY_DATA;
 use crate::solver::{AStarSearchResult, Metric};
 
 // Keep a few near misses alongside the feasible leaders. A lucrative
@@ -333,6 +334,34 @@ impl Search<'_> {
         self.run(plans);
     }
 
+    // On a tight budget the cheapest available build can starve a more
+    // profitable one. For a single active queue, test reserving cash for
+    // each opening pair when the starting balance cannot fund the layout.
+    fn openings(&self, plan: &Plan, trials: &mut Vec<Plan>, seen: &mut FxHashSet<Plan>) {
+        let mut active = plan.iter().enumerate().filter(|(_, c)| c.active);
+        let Some((k, &c)) = active.next() else { return };
+        if active.next().is_some() {
+            return;
+        }
+        let cost: f64 = build_order(c)
+            .map(|f| FACILITY_DATA[&f].build_cost as f64)
+            .sum();
+        if self.initial.balance().credits() >= cost + COLONIZE_COST {
+            return;
+        }
+        for first in build_order(c) {
+            for second in build_order(c).filter(|&f| f != first) {
+                let mut trial = plan.clone();
+                trial[k].rush = true;
+                trial[k].promote(second);
+                trial[k].promote(first);
+                if seen.insert(trial.clone()) {
+                    trials.push(trial);
+                }
+            }
+        }
+    }
+
     fn polish(&mut self) {
         let mut seen = FxHashSet::default();
         for _ in 0..4 {
@@ -355,7 +384,10 @@ impl Search<'_> {
                     sources.push(&w.plan);
                 }
             }
-            let trials = self.scheduler.neighbors(&sources, &mut seen);
+            let mut trials = self.scheduler.neighbors(&sources, &mut seen);
+            for plan in sources {
+                self.openings(plan, &mut trials, &mut seen);
+            }
             let mut better = false;
             for reserve in [false, true] {
                 self.scheduler.reserve_funds = reserve;
@@ -457,7 +489,7 @@ pub(in crate::solver::decomp) fn search(
         plan: Vec::new(),
         actions: Vec::new(),
     });
-    let can_develop = balance.credits() >= super::super::COLONIZE_COST
+    let can_develop = balance.credits() >= COLONIZE_COST
         || state.system().planets().values().any(Planet::has_colony);
     let mut sites = if can_develop && (winner.is_none() || target.metric.is_some()) {
         ordered_sites(state.system(), balance, start, deadline)
