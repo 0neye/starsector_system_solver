@@ -918,6 +918,71 @@ fn generator_does_not_reoffer_lower_tiers_of_a_completed_chain() {
     );
 }
 
+#[test]
+fn single_objective_search_respects_the_first_funded_defense_completion() {
+    use crate::solve::{solve_goal_with_settings, solve_maximize_with_settings};
+    let (base, _) = terran_base();
+    let balance = Balance::new(400_000., 0, 0);
+    // A new colony has stability 4 without a relay. Ground defenses give
+    // stability 5 and 50 * (0.25 + 5 * 0.075) * 2 = 62.5 defense.
+    let goal = Goal::new(-100_000., Some(62.5), Some(5));
+    for (parallel, first) in [(false, 3), (true, 2)] {
+        let settings = SolverSettings {
+            include_industry_upgrades: false,
+            allow_parallel_builds: parallel,
+            ..Default::default()
+        };
+        // The initial spaceport occupies the vanilla queue for one month.
+        let reach =
+            solve_goal_with_settings(base.system(), &balance, &goal, 10_000, settings).unwrap();
+        assert_eq!(reach.months, first);
+        let maximize = |horizon| {
+            solve_maximize_with_settings(
+                base.system(),
+                &balance,
+                Metric::Defense,
+                &goal,
+                horizon,
+                10_000,
+                settings,
+            )
+        };
+        assert!(maximize(first - 1).is_none());
+        let best = maximize(first + 1).unwrap();
+        assert_eq!(best.months, first);
+        assert_eq!(best.achieved_defense, 62.5);
+        assert_eq!(best.achieved_stability, 5.);
+        assert_eq!(best.months, sum_wait_months(&best.actions));
+    }
+}
+
+#[test]
+fn maximize_stability_spends_instant_upgrades_at_month_zero() {
+    let (base, _) = terran_base();
+    let balance = Balance::new(125_000., 2, 1);
+    let floors = Goal::new(-100_000., Some(35.), None);
+    let result = crate::solve::solve_maximize_with_settings(
+        base.system(),
+        &balance,
+        Metric::Stability,
+        &floors,
+        0,
+        10_000,
+        SolverSettings::default(),
+    )
+    .unwrap();
+    assert_eq!(result.months, 0);
+    assert_eq!(result.achieved_stability, 6.);
+    let mut replay = State::new(balance, base.system().clone());
+    for action in &result.actions {
+        assert!(replay.get_possible_actions(false).contains(action));
+        replay.apply_action_raw(action, false);
+    }
+    assert!(floors.is_satisfied_quiet(&replay));
+    assert_eq!(replay.balance().story_points(), 0);
+    assert_eq!(replay.balance().alpha_cores(), 0);
+}
+
 /// The `time_limit` argument is a hard wall-clock deadline: a maximize solve
 /// on a real multi-planet system given a tiny budget must return within
 /// seconds (seed generation/scoring plus one poll interval), not run minutes
