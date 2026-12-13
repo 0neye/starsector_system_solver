@@ -1,6 +1,6 @@
 mod facility;
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
@@ -146,6 +146,9 @@ pub struct Planet {
     /// (and `get_facility_mut` invalidates pessimistically, since the caller may
     /// mutate the facility). Excluded from `Hash`/`PartialEq`.
     income_cache: RefCell<Option<PlanetEconomy>>,
+    /// Growth with no external migration bonus stays fixed between the
+    /// same size, building and free-port events as the economy.
+    local_growth: Cell<Option<i32>>,
 }
 
 /// Per-planet economy inputs for the system-scope market-share income model.
@@ -271,6 +274,7 @@ impl Planet {
             admin: AdminType::Base,
             system_stability_bonus: 0,
             income_cache: RefCell::new(None),
+            local_growth: Cell::new(None),
         }
     }
 
@@ -278,6 +282,7 @@ impl Planet {
     /// that can affect income or upkeep; cheap enough to call pessimistically.
     #[inline]
     fn invalidate_income_cache(&self) {
+        self.local_growth.set(None);
         *self.income_cache.borrow_mut() = None;
     }
 
@@ -759,11 +764,11 @@ impl Planet {
 
             if is_undoing && self.size > MIN_SIZE {
                 self.size = self.size.saturating_sub(1);
-                growth_points = self.calculate_growth_points(larger_friendly_colonies);
+                growth_points = self.compute_growth_points(larger_friendly_colonies);
                 self.growth_progress = 100.0;
             } else if self.size < MAX_SIZE {
                 self.size = self.size.saturating_add(1);
-                growth_points = self.calculate_growth_points(larger_friendly_colonies);
+                growth_points = self.compute_growth_points(larger_friendly_colonies);
                 self.growth_progress = 0.0;
             }
         }
@@ -839,6 +844,18 @@ impl Planet {
         &self,
         larger_friendly_colonies: Option<&[(String, u32)]>,
     ) -> i32 {
+        if larger_friendly_colonies.is_some() {
+            return self.compute_growth_points(larger_friendly_colonies);
+        }
+        if let Some(points) = self.local_growth.get() {
+            return points;
+        }
+        let points = self.compute_growth_points(None);
+        self.local_growth.set(Some(points));
+        points
+    }
+
+    fn compute_growth_points(&self, larger_friendly_colonies: Option<&[(String, u32)]>) -> i32 {
         if !self.has_colony() {
             return 0;
         }
@@ -1030,7 +1047,10 @@ impl Planet {
         if self.is_free_port {
             let last_bucket = self.current_free_port_bucket();
             self.free_port_days = self.free_port_days.saturating_add(30);
-            changed |= self.current_free_port_bucket() != last_bucket;
+            if self.current_free_port_bucket() != last_bucket {
+                self.local_growth.set(None);
+                changed = true;
+            }
         }
 
         let last_size = self.size;
@@ -1163,6 +1183,7 @@ impl Planet {
 
             // Undo growth progress - now uses negative days
             last_size = self.size;
+            self.local_growth.set(None);
             self.update_growth(-30, None);
 
             // Update free port days if applicable

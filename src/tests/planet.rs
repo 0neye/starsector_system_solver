@@ -5,6 +5,27 @@ use crate::constants::{FacilityType, Resource};
 use crate::solver::state::Action;
 use crate::tests::support::{colonized_state, PlanetBuilder};
 
+#[test]
+fn growth_uses_the_new_port_penalty_in_the_month_it_changes() {
+    let mut planet = PlanetBuilder::new("Port").build();
+    planet.set_has_colony(true);
+    planet.set_free_port(true);
+    // Below stability 5 the growth penalty increases at months 7 and 12.
+    // External migration bonuses must leave the local rate unchanged.
+    planet.wait(6, false);
+    assert_eq!(planet.growth_progress(), 36.);
+    planet.wait(5, false);
+    assert_eq!(planet.growth_progress(), 61.);
+    planet.wait(1, false);
+    assert_eq!(planet.growth_progress(), 65.);
+    assert_eq!(planet.calculate_growth_points(None), 4);
+    let neighbors = [("Home".to_string(), 6)];
+    assert_eq!(planet.calculate_growth_points(Some(&neighbors)), 7);
+    assert_eq!(planet.calculate_growth_points(None), 4);
+    planet.set_hazard_pay(true);
+    assert_eq!(planet.calculate_growth_points(None), 6);
+}
+
 /// Mining is buildable when *any* mineable deposit is present, and unavailable
 /// when the planet has none. (Regression: audit #3 — was requiring *all*.)
 #[test]
