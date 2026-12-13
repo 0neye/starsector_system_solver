@@ -35,7 +35,7 @@ impl Task {
         // At setup an existing facility may already be a later tier.
         let target = |f| bit(if built.is_none() { upgrade_root(f) } else { f });
         if built.is_some_and(|f| (c.cores | c.improve) & bit(f) == 0) && c.items == 0 {
-            return state.refresh_income();
+            return;
         }
         let mut upgrades = Vec::new();
         let p = &state.system().planets()[&h];
@@ -75,7 +75,6 @@ impl Task {
                 state.apply_unscored(&action, false);
             }
         }
-        state.refresh_income();
     }
 }
 
@@ -135,7 +134,7 @@ impl Scheduler<'_> {
         let mut waits = 0;
         observe(snapshot(&state, 0, 0, 0));
         if state.system().can_build_makeshift_comm_relay() {
-            state.apply_action_raw(&Action::BuildMakeshiftCommRelay, false);
+            state.apply_unscored(&Action::BuildMakeshiftCommRelay, false);
         }
         let mut tasks: Vec<_> = hashes
             .iter()
@@ -154,6 +153,9 @@ impl Scheduler<'_> {
             }
         }
 
+        if !state.action_log().is_empty() {
+            state.refresh_income();
+        }
         let mut month = 0;
         while month <= horizon {
             observe(snapshot(&state, month, actions.len(), waits));
@@ -161,6 +163,7 @@ impl Scheduler<'_> {
                 break;
             }
             let mut next_cost = f64::INFINITY;
+            let mut pending_upkeep = false;
             'tasks: for task in &mut tasks {
                 let h = task.hash;
                 if !state.system().planets()[&h].has_colony() {
@@ -180,6 +183,8 @@ impl Scheduler<'_> {
                     }
                     state.apply_unscored(&Action::Colonize(h), false);
                     task.configure(&mut state, settings, None);
+                    state.refresh_income();
+                    pending_upkeep = false;
                     observe(snapshot(&state, month, actions.len(), waits));
                 }
 
@@ -219,7 +224,16 @@ impl Scheduler<'_> {
                     let f = task.pending.remove(k);
                     state.apply_unscored(&Action::AddFacility(h, f), false);
                     task.configure(&mut state, settings, Some(f));
-                    observe(snapshot(&state, month, actions.len(), waits));
+                    // A new construction site only adds nonnegative upkeep.
+                    // The preceding prefix dominates it. Batch those costs
+                    // until the next observation or the end of the month.
+                    // A tier upgrade can replace an operational facility.
+                    pending_upkeep =
+                        upgrade_predecessors(f).is_empty() && FACILITY_DATA[&f].build_time > 0;
+                    if !pending_upkeep {
+                        state.refresh_income();
+                        observe(snapshot(&state, month, actions.len(), waits));
+                    }
                     if !settings.allow_parallel_builds {
                         break;
                     }
@@ -227,6 +241,9 @@ impl Scheduler<'_> {
             }
             if month == horizon {
                 break;
+            }
+            if pending_upkeep {
+                state.refresh_income();
             }
             let income = state.balance().net_income().floor();
             let can_fund = income > 0. && next_cost.is_finite();

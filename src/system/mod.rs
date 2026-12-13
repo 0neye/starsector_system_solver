@@ -219,7 +219,7 @@ impl System {
         let mut gross_income = 0.0;
         let mut upkeep = 0.0;
 
-        for planet in self.planets.values() {
+        for planet in self.planets.values().filter(|p| p.has_colony()) {
             let economy = planet.economy();
             gross_income += economy.direct_income;
             upkeep += economy.upkeep;
