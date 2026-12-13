@@ -122,6 +122,12 @@ impl Site {
         site
     }
 
+    pub(super) fn item_mask(&self) -> u16 {
+        self.items
+            .iter()
+            .fold(0, |m, (item, _)| m | (1 << *item as u8))
+    }
+
     pub(super) fn seed(&self, mode: Seed) -> Colony {
         let mut c = self.starter;
         match mode {

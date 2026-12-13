@@ -453,6 +453,37 @@ impl Search<'_> {
         }
     }
 
+    // Early access and stability upgrades can let a single trade colony
+    // meet a demanding floor before a larger portfolio finishes building.
+    fn trade(&mut self, sites: &[Site]) {
+        let mut plans = Vec::new();
+        for (i, site) in sites.iter().enumerate() {
+            if self.scheduler.stopped() {
+                return;
+            }
+            let mut c = site.seed(Seed::NoFreePort);
+            c.improve = bit(F::Population) | bit(F::OrbitalStation);
+            c.cores = ADMIN | bit(F::Spaceport) | bit(F::Commerce);
+            c.items = site.item_mask();
+            c.promote(F::Megaport);
+            c.build &= !industry_mask(c);
+            c.build |= bit(F::Commerce);
+            for (j, &a) in site.industries.iter().enumerate() {
+                for (k, &b) in site.industries[..j].iter().enumerate() {
+                    for &d in &site.industries[..k] {
+                        let mut plan = vec![Colony::default(); sites.len()];
+                        plan[i] = Colony {
+                            build: c.build | bit(a) | bit(b) | bit(d),
+                            ..c
+                        };
+                        plans.push(plan);
+                    }
+                }
+            }
+        }
+        self.run(plans);
+    }
+
     // A small economy can pay for strong defenses sooner than a whole
     // portfolio. Try one or two producers beside each defensive complex.
     fn garrisons(&mut self, sites: &[Site]) {
@@ -580,15 +611,15 @@ fn specialists(
         if scheduler.stopped() {
             break;
         }
-        for mode in 0..4 {
+        for (defense, spread) in [(true, false), (true, true), (false, false), (false, true)] {
             let mut plan = Vec::new();
             for (k, site) in sites.iter().enumerate() {
-                if k != i && !site.mandatory && (k > i || mode % 2 == 0) {
+                if k != i && !site.mandatory && (k > i || !spread) {
                     plan.push(Colony::default());
                     continue;
                 }
-                let mut c = site.seed(Seed::Rush(mode > 1));
-                if mode <= 1 {
+                let mut c = site.seed(Seed::Rush(!defense));
+                if defense {
                     c.build |= bit(F::MilitaryBase) | bit(F::HighCommand);
                     c.improve = bit(F::GroundDefenses);
                     c.cores = bit(F::GroundDefenses);
@@ -684,7 +715,11 @@ pub(in crate::solver::decomp) fn search(
                 balance,
                 &mut rng,
                 &search.scheduler,
-                4_000,
+                if target.metric == Some(Metric::Income) && horizon >= 40 {
+                    12_000
+                } else {
+                    4_000
+                },
             );
             let mut layouts = Vec::new();
             for e in templates.elites.iter().flatten() {
@@ -714,6 +749,9 @@ pub(in crate::solver::decomp) fn search(
         }
         search.evolve(&sites, &mut random);
         progress::emit(SolverPhase::Polishing);
+        if target.metric == Some(Metric::Income) && !search.scheduler.stopped() {
+            search.trade(&sites);
+        }
         if target.metric == Some(Metric::Defense) && !search.scheduler.stopped() {
             search.garrisons(&sites);
         }

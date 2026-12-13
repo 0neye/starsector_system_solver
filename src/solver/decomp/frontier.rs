@@ -586,15 +586,7 @@ fn mutate(plan: &mut [Colony], sites: &[Site], rng: &mut Rng, schedule: bool) {
                 c.cores |= pick_flag((c.targets() | ADMIN) & !c.cores, rng);
             }
         }
-        13 if !site.items.is_empty() => {
-            c.items = if rng.flip() {
-                0
-            } else {
-                site.items
-                    .iter()
-                    .fold(0, |m, (item, _)| m | (1 << *item as u8))
-            }
-        }
+        13 if !site.items.is_empty() => c.items = if rng.flip() { 0 } else { site.item_mask() },
         23 | 24 => c.rush = !c.rush,
         21 | 22 => c.defend = !c.defend,
         17..=20 => {
