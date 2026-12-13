@@ -244,24 +244,43 @@ impl Scheduler<'_> {
     // each build from the winning schedules, keeping every gain.
     pub(super) fn reorder(&mut self, best: &mut Archive, initial: &State) {
         let mut seen = FxHashSet::default();
-        for _ in 0..2 {
+        for _ in 0..4 {
             let mut improved = false;
             let winners = best.clone();
             let mut trials = Vec::new();
             for e in winners.elites.iter().filter_map(|v| v.first()) {
                 for (k, &c) in e.plan.iter().enumerate() {
+                    if self.stopped() {
+                        return;
+                    }
+                    let mut try_plan = |plan: Plan| {
+                        if seen.insert(plan.clone()) {
+                            trials.push(plan);
+                        }
+                    };
+                    // Try substituting this site's schedule from another
+                    // target, then moving whole queues between sites.
+                    for entry in winners.elites.iter().filter_map(|v| v.first()) {
+                        if entry.plan[k] != c {
+                            let mut plan = e.plan.clone();
+                            plan[k] = entry.plan[k];
+                            try_plan(plan);
+                        }
+                    }
                     if !c.active {
                         continue;
                     }
-                    if self.stopped() {
-                        return;
+                    for (j, &other) in e.plan.iter().enumerate() {
+                        if (!other.active || j < k) && other != c {
+                            let mut plan = e.plan.clone();
+                            plan.swap(j, k);
+                            try_plan(plan);
+                        }
                     }
                     let mut propose = |candidate| {
                         let mut plan = e.plan.clone();
                         plan[k] = candidate;
-                        if seen.insert(plan.clone()) {
-                            trials.push(plan);
-                        }
+                        try_plan(plan);
                     };
                     propose(Colony { rush: !c.rush, ..c });
                     propose(Colony {

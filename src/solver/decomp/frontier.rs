@@ -767,6 +767,38 @@ pub(crate) fn search(
     }
     if !scheduler.stopped() && !best.matches_projection(&templates) {
         scheduler.reorder(&mut best, &initial);
+        // When only a few colonies are viable, mutations on the unused
+        // planets mostly propose expansions that dilute the safety average.
+        // Re-optimize queues and upgrades within the funded subset.
+        for round in 0..200 {
+            if scheduler.stopped() {
+                break;
+            }
+            scheduler.reserve_funds = round % 2 != 0;
+            let mut trials = Vec::with_capacity(BATCH);
+            for i in 0..BATCH {
+                let mut plan = best.parent(i % N, &mut rng).clone();
+                let count = plan.iter().filter(|p| p.active).count();
+                if count == 0 {
+                    continue;
+                }
+                let k = plan
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.active)
+                    .nth(rng.below(count))
+                    .unwrap()
+                    .0;
+                for _ in 0..=rng.below(3) {
+                    mutate(&mut plan[k..=k], &sites[k..=k], &mut rng, true);
+                }
+                allocate(&mut plan, &sites, balance, settings, &mut rng);
+                if seen.insert(plan.clone()) {
+                    trials.push(plan);
+                }
+            }
+            scheduler.batch(&mut best, trials, &initial);
+        }
     }
     if !scheduler.stopped() {
         let mix = projection::regroup(&templates, &mut sites, balance, start, deadline);
