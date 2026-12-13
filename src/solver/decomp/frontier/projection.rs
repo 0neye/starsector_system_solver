@@ -441,12 +441,17 @@ pub(super) fn improve(
     sites: &mut [Site],
     templates: &mut Archive,
     balance: &Balance,
-    settings: SolverSettings,
     rng: &mut Rng,
-    start: Instant,
-    deadline: Duration,
+    scheduler: &Scheduler,
+    trials_per_site: usize,
 ) -> bool {
-    let n = sites.len();
+    let Scheduler {
+        start,
+        deadline,
+        settings,
+        ..
+    } = *scheduler;
+    let trials = trials_per_site * sites.len();
     // Reserve the majority of even a short budget for actual schedules.
     // Local portfolios are a starting point, never an acceptance criterion.
     let projection_limit = deadline.mul_f64(0.45);
@@ -469,8 +474,8 @@ pub(super) fn improve(
             let mut stall = 0;
             let mut screened = 0;
             let mut plan = Vec::new();
-            for iter in 0..(40000 * n) {
-                if should_stop(start, projection_limit) || stall > 8000 * n {
+            for iter in 0..trials {
+                if should_stop(start, projection_limit) || stall > trials / 5 {
                     break;
                 }
                 offspring::<false>(

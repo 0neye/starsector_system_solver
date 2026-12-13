@@ -285,7 +285,9 @@ impl Search<'_> {
             if self.scheduler.stopped() {
                 break;
             }
-            self.tighten();
+            if self.tighten() {
+                seen.clear();
+            }
             let Some((rank, parent)) = self.parents.leaders[0].first() else {
                 break;
             };
@@ -445,14 +447,15 @@ pub(in crate::solver::decomp) fn search(
                         .as_ref()
                         .is_some_and(|w| w.outcome.stability < 10.)))
         {
+            // A single target needs fewer general layouts. Spend the
+            // remaining effort crossing its particular combination of floors.
             projection::improve(
                 &mut sites,
                 &mut templates,
                 balance,
-                settings,
                 &mut rng,
-                start,
-                deadline,
+                &search.scheduler,
+                4_000,
             );
             let mut layouts = Vec::new();
             for e in templates.elites.iter().flatten() {
@@ -474,8 +477,8 @@ pub(in crate::solver::decomp) fn search(
         }
         if !search.scheduler.stopped()
             && horizon >= 20
-            && matches!(target.metric, Some(Metric::Defense | Metric::Stability))
-            && target.income > 0.
+            && (target.metric == Some(Metric::Income)
+                || (target.metric.is_some() && target.income > 0.))
             && !search.winner.as_ref().is_some_and(|w| {
                 target.metric == Some(Metric::Stability) && w.outcome.stability == 10.
             })

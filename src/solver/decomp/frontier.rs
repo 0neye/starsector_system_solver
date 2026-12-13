@@ -746,10 +746,9 @@ pub(crate) fn search(
         &mut sites,
         &mut templates,
         balance,
-        settings,
         &mut rng,
-        start,
-        deadline,
+        &scheduler,
+        40_000,
     );
     let mut seen = FxHashSet::default();
     let mut batch = Vec::new();
