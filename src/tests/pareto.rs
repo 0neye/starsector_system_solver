@@ -7,6 +7,18 @@ use crate::solver::pareto::{
 };
 use crate::solver::{Action, Balance, SolverSettings, State};
 
+// Start the deadline inside a small pool. A concurrent long-running
+// hill climb can otherwise occupy every global worker before these
+// fixtures get a chance to evaluate even their first seed.
+fn search(start: &State, settings: SolverSettings, horizon: i32) -> Vec<ParetoPoint> {
+    let state = start.clone();
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap()
+        .install(move || solve_samples(state.system(), state.balance(), horizon, 60_000, settings))
+}
+
 fn check_replay(start: &State, settings: SolverSettings, horizon: i32, point: &ParetoPoint) {
     let mut state = start.clone();
     let mut month = 0;
@@ -68,20 +80,7 @@ fn shared_frontier_replays_and_reuses_tighter_floors() {
         balance.add_colony_item(item);
     }
     let start = State::new(balance, systems["Mia Bravos"].clone());
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap();
-    let (points, start) = pool.install(move || {
-        let points = solve_samples(
-            start.system(),
-            start.balance(),
-            120,
-            60_000,
-            SolverSettings::default(),
-        );
-        (points, start)
-    });
+    let points = search(&start, SolverSettings::default(), 120);
     assert_eq!(points.len(), STABILITY_FLOORS.len() + DEFENSE_FLOORS.len());
     for point in &points {
         check_replay(&start, SolverSettings::default(), 120, point);
@@ -124,17 +123,11 @@ fn frontier_respects_short_horizon_and_no_facility_upgrades() {
         allow_parallel_builds: true,
         ..SolverSettings::default()
     };
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap();
-    pool.install(move || {
-        let points = solve_samples(start.system(), start.balance(), 9, 10_000, settings);
-        assert!(points.iter().any(|p| p.income > 0. && p.months > 0));
-        for point in &points {
-            check_replay(&start, settings, 9, point);
-        }
-    });
+    let points = search(&start, settings, 9);
+    assert!(points.iter().any(|p| p.income > 0. && p.months > 0));
+    for point in &points {
+        check_replay(&start, settings, 9, point);
+    }
 }
 
 #[test]
@@ -162,7 +155,7 @@ fn existing_colony_can_fund_builds_from_an_empty_balance() {
     planet.set_has_colony(true);
     planet.add_facility(crate::constants::FacilityType::Mining);
     let start = State::new(balance, single_planet_system(planet));
-    let points = solve_samples(start.system(), start.balance(), 24, 5000, settings);
+    let points = search(&start, settings, 24);
     assert!(points
         .iter()
         .flat_map(|p| &p.actions)
@@ -186,7 +179,7 @@ fn upgraded_port_can_still_receive_the_planned_improvement() {
     let port = Action::AddImprovement(planet.name_hash(), Megaport);
     let start = State::new(Balance::new(0., 14, 0), single_planet_system(planet));
     let settings = SolverSettings::default();
-    let points = solve_samples(start.system(), start.balance(), 0, 5000, settings);
+    let points = search(&start, settings, 0);
     assert!(points.iter().any(|p| p.actions.contains(&port)));
     for point in &points {
         check_replay(&start, settings, 0, point);
