@@ -302,7 +302,7 @@ impl Archive {
     }
 }
 
-fn project(sites: &mut [Site], plan: &[Colony]) -> Outcome {
+pub(super) fn project(sites: &mut [Site], plan: &[Colony]) -> Outcome {
     let mut total = SystemScoreInputs::default();
     for (site, &c) in sites.iter_mut().zip(plan) {
         if c.active {

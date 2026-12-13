@@ -119,6 +119,7 @@ impl Population {
         sites: &[Site],
         balance: &Balance,
         settings: SolverSettings,
+        schedule: bool,
     ) -> Vec<Plan> {
         let mut next = Vec::with_capacity(TRIALS);
         for _ in 0..TRIALS {
@@ -141,11 +142,11 @@ impl Population {
                             .filter(|(_, c)| c.active)
                             .nth(rng.below(active))
                             .unwrap();
-                        mutate(&mut plan[k..=k], &sites[k..=k], rng, true);
+                        mutate(&mut plan[k..=k], &sites[k..=k], rng, schedule);
                         continue;
                     }
                 }
-                mutate(&mut plan, sites, rng, true);
+                mutate(&mut plan, sites, rng, schedule);
             }
             allocate(&mut plan, sites, balance, settings, rng);
             next.push(plan);
@@ -229,6 +230,87 @@ impl Search<'_> {
         true
     }
 
+    // At a high income floor a small change in colony count can make the
+    // best average defense or stability jump. Explore those tradeoffs on
+    // settled colonies before spending the budget on their build order.
+    fn project(&mut self, sites: &mut [Site], rng: &mut Rng) {
+        let mut pool = Population::default();
+        let consider = |pool: &mut Population, sites: &mut [Site], plan: &Plan| {
+            let outcome = projection::project(sites, plan);
+            let mut ranks = self.target.ranks(outcome);
+            ranks[0].2 = outcome.income as i32;
+            pool.insert(plan, ranks);
+        };
+        for (_, plan) in self.parents.leaders.iter().flatten() {
+            consider(&mut pool, sites, plan);
+        }
+        if pool.leaders[0].is_empty() {
+            return;
+        }
+        let limit = self.scheduler.deadline.mul_f64(0.55);
+        let mut stall = 0;
+        for _ in 0..(160 * sites.len()) {
+            if should_stop(self.scheduler.start, limit) || stall >= 80 {
+                break;
+            }
+            let prev = pool.leaders[0][0].0;
+            let proposals = pool.proposals(
+                rng,
+                sites,
+                self.initial.balance(),
+                self.scheduler.settings,
+                false,
+            );
+            for plan in proposals {
+                consider(&mut pool, sites, &plan);
+            }
+            stall = if pool.leaders[0][0].0 > prev {
+                0
+            } else {
+                stall + 1
+            };
+        }
+        let mut plans = Vec::new();
+        for (_, plan) in pool.leaders.into_iter().flatten() {
+            if !plans.contains(&plan) {
+                plans.push(plan);
+            }
+        }
+        self.run(plans);
+    }
+
+    fn polish(&mut self) {
+        let mut seen = FxHashSet::default();
+        for _ in 0..4 {
+            if self.scheduler.stopped() {
+                break;
+            }
+            self.tighten();
+            let Some((rank, parent)) = self.parents.leaders[0].first() else {
+                break;
+            };
+            if self.scheduler.horizon < 0 {
+                break;
+            }
+            let prev = *rank;
+            let mut sources = vec![parent];
+            if let Some(w) = &self.winner {
+                if !w.plan.is_empty() && *parent != w.plan {
+                    sources.push(&w.plan);
+                }
+            }
+            let trials = self.scheduler.neighbors(&sources, &mut seen);
+            let mut better = false;
+            for reserve in [false, true] {
+                self.scheduler.reserve_funds = reserve;
+                better |= self.run(trials.clone());
+            }
+            if !better && self.parents.leaders[0][0].0 <= prev {
+                break;
+            }
+        }
+    }
+
     fn evolve(&mut self, sites: &[Site], rng: &mut Rng) {
         let mut seen = FxHashSet::default();
         let mut stall = 0;
@@ -244,9 +326,13 @@ impl Search<'_> {
                 break;
             }
             self.scheduler.reserve_funds = round % 3 == 1;
-            let mut trials =
-                self.parents
-                    .proposals(rng, sites, self.initial.balance(), self.scheduler.settings);
+            let mut trials = self.parents.proposals(
+                rng,
+                sites,
+                self.initial.balance(),
+                self.scheduler.settings,
+                true,
+            );
             trials.retain(|p| seen.insert((self.scheduler.reserve_funds, p.clone())));
             let prev = self.parents.leaders[0][0].0;
             if self.run(trials) || self.parents.leaders[0][0].0 > prev {
@@ -351,7 +437,13 @@ pub(in crate::solver::decomp) fn search(
         progress::emit(SolverPhase::Evolving);
         if !search.scheduler.stopped()
             && horizon >= 20
-            && (target.metric == Some(Metric::Income) || search.winner.is_none())
+            && (target.metric == Some(Metric::Income)
+                || search.winner.is_none()
+                || (target.metric == Some(Metric::Stability)
+                    && search
+                        .winner
+                        .as_ref()
+                        .is_some_and(|w| w.outcome.stability < 10.)))
         {
             projection::improve(
                 &mut sites,
@@ -380,8 +472,19 @@ pub(in crate::solver::decomp) fn search(
                 search.run(more);
             }
         }
+        if !search.scheduler.stopped()
+            && horizon >= 20
+            && matches!(target.metric, Some(Metric::Defense | Metric::Stability))
+            && target.income > 0.
+            && !search.winner.as_ref().is_some_and(|w| {
+                target.metric == Some(Metric::Stability) && w.outcome.stability == 10.
+            })
+        {
+            search.project(&mut sites, &mut rng);
+        }
         progress::emit(SolverPhase::Polishing);
         search.evolve(&sites, &mut random);
+        search.polish();
     }
     let winner = search.winner?;
     let cutoff_occurred = search.scheduler.stopped();

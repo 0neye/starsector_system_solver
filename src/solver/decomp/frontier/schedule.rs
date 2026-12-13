@@ -252,6 +252,67 @@ impl Scheduler<'_> {
         actions
     }
 
+    pub(super) fn neighbors(&self, winners: &[&Plan], seen: &mut FxHashSet<Plan>) -> Vec<Plan> {
+        let mut trials = Vec::new();
+        let mut try_plan = |plan: Plan| {
+            if seen.insert(plan.clone()) {
+                trials.push(plan);
+            }
+        };
+        for &source in winners {
+            for (k, &c) in source.iter().enumerate() {
+                if self.stopped() {
+                    return trials;
+                }
+                // Try substituting this site's schedule from another
+                // target, then moving whole queues between sites.
+                for &other in winners {
+                    if other[k] != c {
+                        let mut plan = source.clone();
+                        plan[k] = other[k];
+                        try_plan(plan);
+                    }
+                }
+                if !c.active {
+                    continue;
+                }
+                for (j, &other) in source.iter().enumerate() {
+                    if (!other.active || j < k) && other != c {
+                        let mut plan = source.clone();
+                        plan.swap(j, k);
+                        try_plan(plan);
+                    }
+                }
+                let mut propose = |candidate| {
+                    let mut plan = source.clone();
+                    plan[k] = candidate;
+                    try_plan(plan);
+                };
+                propose(Colony { rush: !c.rush, ..c });
+                propose(Colony {
+                    free_port: !c.free_port,
+                    ..c
+                });
+                propose(Colony {
+                    defend: !c.defend,
+                    ..c
+                });
+                for f in build_order(c) {
+                    propose(Colony {
+                        build: c.build & !bit(f),
+                        ..c
+                    });
+                    let mut next = c;
+                    next.promote(f);
+                    if next != c {
+                        propose(next);
+                    }
+                }
+            }
+        }
+        trials
+    }
+
     // When the horizon or credits bind, an otherwise good plan can
     // spend its last funds on the wrong project. Test moving or dropping
     // each build from the winning schedules, keeping every gain.
@@ -260,63 +321,8 @@ impl Scheduler<'_> {
         for _ in 0..4 {
             let mut improved = false;
             let previous = best.clone();
-            let mut trials = Vec::new();
-            let mut try_plan = |plan: Plan| {
-                if seen.insert(plan.clone()) {
-                    trials.push(plan);
-                }
-            };
-            for e in previous.winners() {
-                for (k, &c) in e.plan.iter().enumerate() {
-                    if self.stopped() {
-                        return;
-                    }
-                    // Try substituting this site's schedule from another
-                    // target, then moving whole queues between sites.
-                    for entry in previous.winners() {
-                        if entry.plan[k] != c {
-                            let mut plan = e.plan.clone();
-                            plan[k] = entry.plan[k];
-                            try_plan(plan);
-                        }
-                    }
-                    if !c.active {
-                        continue;
-                    }
-                    for (j, &other) in e.plan.iter().enumerate() {
-                        if (!other.active || j < k) && other != c {
-                            let mut plan = e.plan.clone();
-                            plan.swap(j, k);
-                            try_plan(plan);
-                        }
-                    }
-                    let mut propose = |candidate| {
-                        let mut plan = e.plan.clone();
-                        plan[k] = candidate;
-                        try_plan(plan);
-                    };
-                    propose(Colony { rush: !c.rush, ..c });
-                    propose(Colony {
-                        free_port: !c.free_port,
-                        ..c
-                    });
-                    propose(Colony {
-                        defend: !c.defend,
-                        ..c
-                    });
-                    for f in build_order(c) {
-                        propose(Colony {
-                            build: c.build & !bit(f),
-                            ..c
-                        });
-                        let mut next = c;
-                        next.promote(f);
-                        if next != c {
-                            propose(next);
-                        }
-                    }
-                }
-            }
+            let winners: Vec<_> = previous.winners().map(|e| &e.plan).collect();
+            let trials = self.neighbors(&winners, &mut seen);
             for chunk in trials.chunks(BATCH * 2) {
                 if self.stopped() {
                     return;
