@@ -677,7 +677,7 @@ pub(super) fn regroup(
         candidates.screen(sites, plan);
     }
     refine(&mut candidates, sites, start, deadline);
-    for e in candidates.elites.iter().filter_map(|es| es.first()) {
+    for e in candidates.winners() {
         if !plans.contains(&e.plan) {
             plans.push(e.plan.clone());
         }

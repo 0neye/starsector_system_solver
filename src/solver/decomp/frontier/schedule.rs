@@ -249,21 +249,21 @@ impl Scheduler<'_> {
         let mut seen = FxHashSet::default();
         for _ in 0..4 {
             let mut improved = false;
-            let winners = best.clone();
+            let previous = best.clone();
             let mut trials = Vec::new();
-            for e in winners.elites.iter().filter_map(|v| v.first()) {
+            let mut try_plan = |plan: Plan| {
+                if seen.insert(plan.clone()) {
+                    trials.push(plan);
+                }
+            };
+            for e in previous.winners() {
                 for (k, &c) in e.plan.iter().enumerate() {
                     if self.stopped() {
                         return;
                     }
-                    let mut try_plan = |plan: Plan| {
-                        if seen.insert(plan.clone()) {
-                            trials.push(plan);
-                        }
-                    };
                     // Try substituting this site's schedule from another
                     // target, then moving whole queues between sites.
-                    for entry in winners.elites.iter().filter_map(|v| v.first()) {
+                    for entry in previous.winners() {
                         if entry.plan[k] != c {
                             let mut plan = e.plan.clone();
                             plan[k] = entry.plan[k];
@@ -319,6 +319,43 @@ impl Scheduler<'_> {
             if !improved {
                 break;
             }
+        }
+    }
+
+    pub(super) fn refine_active(
+        &mut self,
+        best: &mut Archive,
+        initial: &State,
+        sites: &[Site],
+        rng: &mut Rng,
+    ) {
+        let mut seen = FxHashSet::default();
+        // When only a few colonies are viable, mutations on the unused
+        // planets mostly propose expansions that dilute the safety average.
+        // Re-optimize queues and upgrades within the funded subset.
+        for round in 0..200 {
+            if self.stopped() {
+                break;
+            }
+            self.reserve_funds = round % 2 != 0;
+            let mut trials = Vec::with_capacity(BATCH);
+            for i in 0..BATCH {
+                let mut plan = best.parent(i % N, rng).clone();
+                let mut active = plan.iter().enumerate().filter(|(_, p)| p.active);
+                let count = active.clone().count();
+                if count == 0 {
+                    continue;
+                }
+                let (k, _) = active.nth(rng.below(count)).unwrap();
+                for _ in 0..=rng.below(3) {
+                    mutate(&mut plan[k..=k], &sites[k..=k], rng, true);
+                }
+                allocate(&mut plan, sites, initial.balance(), self.settings, rng);
+                if seen.insert(plan.clone()) {
+                    trials.push(plan);
+                }
+            }
+            self.batch(best, trials, initial);
         }
     }
 
