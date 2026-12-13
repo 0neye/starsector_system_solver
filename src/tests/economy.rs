@@ -22,6 +22,41 @@ fn assert_close(actual: f64, expected: f64) {
     );
 }
 
+#[test]
+fn starting_construction_matches_recomputing_the_whole_colony() {
+    let (mut state, hash) = colonized_state(
+        PlanetBuilder::new("Cache")
+            .hazard(137.)
+            .deposit("ores", 1.)
+            .build(),
+    );
+    apply_all(
+        &mut state,
+        &[
+            Action::AddFacility(hash, FacilityType::Mining),
+            Action::Wait(3),
+        ],
+    );
+    let base = &state.system().planets()[&hash];
+    for &kind in FACILITY_DATA.keys() {
+        let mut colony = base.clone();
+        let _ = colony.economy();
+        colony.calculate_growth_points(None);
+        assert!(colony.add_facility(kind));
+        let warm = colony.economy().clone();
+        let growth = colony.calculate_growth_points(None);
+        // Force recomputation without changing the inputs.
+        colony.set_hazard_pay(colony.has_hazard_pay());
+        let cold = colony.economy();
+        assert_eq!(warm.direct_income, cold.direct_income, "{kind:?}");
+        assert_eq!(warm.upkeep, cold.upkeep, "{kind:?}");
+        assert_eq!(warm.stability, cold.stability, "{kind:?}");
+        assert_eq!(warm.ground_defense, cold.ground_defense, "{kind:?}");
+        assert_eq!(warm.exports, cold.exports, "{kind:?}");
+        assert_eq!(growth, colony.calculate_growth_points(None), "{kind:?}");
+    }
+}
+
 fn refining_exports(economy_planet: &Planet) -> Vec<(Resource, f64, f64)> {
     economy_planet
         .economy()

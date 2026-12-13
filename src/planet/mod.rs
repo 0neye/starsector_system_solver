@@ -142,7 +142,7 @@ pub struct Planet {
     admin: AdminType,
     system_stability_bonus: i32,
     /// Cached economy inputs for the current planet state.
-    /// Purely derived data: every mutator that can affect income invalidates it
+    /// Derived data: income-affecting changes update or invalidate it
     /// (and `get_facility_mut` invalidates pessimistically, since the caller may
     /// mutate the facility). Excluded from `Hash`/`PartialEq`.
     income_cache: RefCell<Option<PlanetEconomy>>,
@@ -278,8 +278,7 @@ impl Planet {
         }
     }
 
-    /// Drop the cached economy inputs. Must be called by every mutation
-    /// that can affect income or upkeep; cheap enough to call pessimistically.
+    /// Drop the cached economy inputs and growth after a change to the colony.
     #[inline]
     fn invalidate_income_cache(&self) {
         self.local_growth.set(None);
@@ -428,8 +427,6 @@ impl Planet {
 
     /// Add a facility to this planet
     pub fn add_facility(&mut self, facility_type: FacilityType) -> bool {
-        self.invalidate_income_cache();
-
         // Check if this is an upgrade by looking at requirements
         if let Some(reqs) = FACILITY_REQUIREMENTS.get(&facility_type) {
             for previous in &reqs.facilities {
@@ -446,6 +443,18 @@ impl Planet {
             None => return false,
         };
 
+        // Only upkeep starts before completion. Appending it in facility
+        // order is the same floating-point sum as compute_total_upkeep.
+        // Upgrades above replace an operational facility and invalidate via
+        // get_facility_mut. Growth can depend on the presence of a port.
+        if self.has_colony && new_facility.remaining_build_days() > 0 {
+            self.local_growth.set(None);
+            if let Some(economy) = self.income_cache.get_mut() {
+                economy.upkeep += new_facility.calculate_upkeep(self.hazard_rating, self.size);
+            }
+        } else {
+            self.invalidate_income_cache();
+        }
         self.facilities.push(new_facility);
         true
     }
