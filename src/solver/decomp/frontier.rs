@@ -9,7 +9,7 @@ mod projection;
 mod schedule;
 
 use self::projection::{Seed, Site};
-use self::schedule::{record, Scheduler};
+use self::schedule::{snapshot, Scheduler};
 use super::{should_stop, Rng};
 use crate::constants::FacilityType as F;
 use crate::planet::{upgrade_predecessors, Planet};
@@ -59,6 +59,39 @@ struct Outcome {
 }
 
 impl Outcome {
+    fn replay(self, log: &[Action], initial: &State, settings: SolverSettings) -> Vec<Action> {
+        // Only return the winning prefix, including a partial wait
+        // if income peaked before the next construction event.
+        let mut actions = Vec::new();
+        for action in &log[..self.len] {
+            match (actions.last_mut(), action) {
+                (Some(Action::Wait(months)), Action::Wait(n)) => *months += n,
+                _ => actions.push(action.clone()),
+            }
+        }
+        let mut replay = initial.clone();
+        let mut month = 0;
+        for action in &actions {
+            if let Action::Wait(n) = action {
+                month += *n as i32;
+            } else {
+                assert!(super::queue_allows_action(&replay, action, settings));
+                assert!(
+                    replay
+                        .get_possible_actions(settings.exclude_upgrades())
+                        .contains(action),
+                    "Illegal action at month {month}: {action:?}"
+                );
+            }
+            replay.apply_action_raw(action, false);
+        }
+        assert_eq!(self.month, month);
+        assert_eq!(self.income, replay.balance().net_income());
+        assert_eq!(self.stability, replay.system().avg_stability());
+        assert_eq!(self.defense, replay.system().avg_ground_defense());
+        actions
+    }
+
     fn meets(self, i: usize) -> bool {
         let (kind, target) = floor(i);
         match kind {
@@ -77,7 +110,6 @@ impl Outcome {
 #[derive(Default)]
 struct Evaluation {
     best: [Option<Outcome>; POOLS],
-    waits: usize,
     actions: Vec<Action>,
 }
 
@@ -175,35 +207,7 @@ impl Archive {
                 let entry = elite.first()?;
                 let best = entry.eval.best[i]?;
                 let (kind, floor) = floor(i);
-                // Only return the winning prefix, including a partial wait
-                // if income peaked before the next construction event.
-                let mut actions = Vec::new();
-                for action in &entry.eval.actions[..best.len] {
-                    match (actions.last_mut(), action) {
-                        (Some(Action::Wait(months)), Action::Wait(n)) => *months += n,
-                        _ => actions.push(action.clone()),
-                    }
-                }
-                let mut replay = initial.clone();
-                let mut month = 0;
-                for action in &actions {
-                    if let Action::Wait(n) = action {
-                        month += *n as i32;
-                    } else {
-                        assert!(super::queue_allows_action(&replay, action, settings));
-                        assert!(
-                            replay
-                                .get_possible_actions(settings.exclude_upgrades())
-                                .contains(action),
-                            "Illegal action at month {month}: {action:?}"
-                        );
-                    }
-                    replay.apply_action_raw(action, false);
-                }
-                assert_eq!(best.month, month);
-                assert_eq!(best.income, replay.balance().net_income());
-                assert_eq!(best.stability, replay.system().avg_stability());
-                assert_eq!(best.defense, replay.system().avg_ground_defense());
+                let actions = best.replay(&entry.eval.actions, initial, settings);
                 Some(ParetoPoint {
                     kind,
                     floor,
@@ -612,6 +616,82 @@ fn offspring<const SCHEDULE: bool>(
     allocate(plan, sites, balance, settings, rng);
 }
 
+fn ordered_sites(
+    system: &System,
+    balance: &Balance,
+    start: Instant,
+    deadline: Duration,
+) -> Vec<Site> {
+    let mut projected = system.clone();
+    projected.add_makeshift_comm_relay();
+    let mut order = Vec::new();
+    for (_, planet) in projected.planets_mut().drain() {
+        if should_stop(start, deadline) {
+            return Vec::new();
+        }
+        let mut site = Site::new(planet, balance);
+        order.push((site.standalone(site.starter), site));
+    }
+    // Profitable colonies tend to finance expansion. The scheduler can
+    // move any other colony ahead of this default order.
+    order.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.hash.cmp(&b.1.hash)));
+    order.into_iter().map(|(_, s)| s).collect()
+}
+
+impl Scheduler<'_> {
+    fn seeds(
+        &self,
+        sites: &mut [Site],
+        balance: &Balance,
+        templates: &mut Archive,
+        rng: &mut Rng,
+    ) -> Vec<Plan> {
+        let n = sites.len();
+        let mut seeds = Vec::new();
+        // In short games an economic build queue can use up the horizon
+        // before any defenses finish. Give those schedules their own seeds.
+        let ordinary = [
+            Seed::Trade,
+            Seed::NoFreePort,
+            Seed::NoCommerce,
+            Seed::Defend,
+            Seed::Cheap,
+        ];
+        let rush = [Seed::Rush(false), Seed::Rush(true)];
+        let groups = if self.horizon < 40 {
+            [&ordinary[..], &rush[..]]
+        } else {
+            [&ordinary[..], &[]]
+        };
+        for modes in groups {
+            for k in 1..=n {
+                if self.stopped() {
+                    break;
+                }
+                for &mode in modes {
+                    let mut plan: Plan = sites
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, site)| {
+                            if idx < k || site.mandatory {
+                                site.seed(mode)
+                            } else {
+                                Colony::default()
+                            }
+                        })
+                        .collect();
+                    allocate(&mut plan, sites, balance, self.settings, rng);
+                    if !matches!(mode, Seed::Rush(_)) {
+                        templates.screen(sites, &plan);
+                    }
+                    seeds.push(plan);
+                }
+            }
+        }
+        seeds
+    }
+}
+
 pub(crate) fn search(
     system: &System,
     balance: &Balance,
@@ -634,26 +714,15 @@ pub(crate) fn search(
         // Waiting cannot fund the first colony without an income source.
         let mut schedules = Archive::default();
         let mut eval = Evaluation::default();
-        record(&mut eval, &initial, 0);
+        eval.observe(snapshot(&initial, 0, 0, 0));
         schedules.insert(Vec::new(), eval);
         return schedules.points(&initial, settings);
     }
-    let mut projected = system.clone();
-    projected.add_makeshift_comm_relay();
-    let mut order = Vec::new();
-    for (_, planet) in projected.planets_mut().drain() {
-        if should_stop(start, deadline) {
-            return Vec::new();
-        }
-        let mut site = Site::new(planet, balance);
-        order.push((site.standalone(site.starter), site));
+    let mut sites = ordered_sites(system, balance, start, deadline);
+    if sites.is_empty() {
+        return Vec::new();
     }
-    // Profitable colonies tend to finance expansion. The scheduler can
-    // move any other colony ahead of this default order.
-    order.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.hash.cmp(&b.1.hash)));
-    let mut sites: Vec<_> = order.into_iter().map(|(_, s)| s).collect();
     let hashes: Vec<_> = sites.iter().map(|s| s.hash).collect();
-    let n = sites.len();
     let mut scheduler = Scheduler {
         hashes: &hashes,
         reserve_funds: false,
@@ -665,47 +734,7 @@ pub(crate) fn search(
     let mut rng = Rng::new(0x5EED_C0DE_1234_9ABC);
     let mut templates = Archive::default();
     let mut schedules = Archive::default();
-    let mut seeds = Vec::new();
-    // In short games an economic build queue can use up the horizon
-    // before any defenses finish. Give those schedules their own seeds.
-    let ordinary = [
-        Seed::Trade,
-        Seed::NoFreePort,
-        Seed::NoCommerce,
-        Seed::Defend,
-        Seed::Cheap,
-    ];
-    let rush = [Seed::Rush(false), Seed::Rush(true)];
-    let groups = if horizon < 40 {
-        [&ordinary[..], &rush[..]]
-    } else {
-        [&ordinary[..], &[]]
-    };
-    for modes in groups {
-        for k in 1..=n {
-            if scheduler.stopped() {
-                break;
-            }
-            for &mode in modes {
-                let mut plan: Plan = sites
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, site)| {
-                        if idx < k || site.mandatory {
-                            site.seed(mode)
-                        } else {
-                            Colony::default()
-                        }
-                    })
-                    .collect();
-                allocate(&mut plan, &sites, balance, settings, &mut rng);
-                if !matches!(mode, Seed::Rush(_)) {
-                    templates.screen(&mut sites, &plan);
-                }
-                seeds.push(plan);
-            }
-        }
-    }
+    let seeds = scheduler.seeds(&mut sites, balance, &mut templates, &mut rng);
     progress::emit(SolverPhase::ScoringSeeds);
     scheduler.batch(&mut schedules, seeds, &initial);
     if schedules.elites[UNCONSTRAINED].is_empty() {

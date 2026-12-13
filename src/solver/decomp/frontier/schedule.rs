@@ -79,7 +79,7 @@ impl Task {
     }
 }
 
-pub(super) fn record(eval: &mut Evaluation, state: &State, month: i32) {
+pub(super) fn snapshot(state: &State, month: i32, prefix: usize, waits: usize) -> Outcome {
     // Scoring has already refreshed the changing colonies. Read both
     // safety metrics from the same snapshot without scanning facilities.
     let mut count = 0;
@@ -92,16 +92,16 @@ pub(super) fn record(eval: &mut Evaluation, state: &State, month: i32) {
         defense += e.ground_defense;
     }
     let divisor = count.max(1) as f64;
-    let len = eval.actions.len() + state.action_log().len();
-    eval.observe(Outcome {
+    let len = prefix + state.action_log().len();
+    Outcome {
         income: state.balance().net_income(),
         stability: stability as f64 / divisor,
         defense: defense / divisor,
         month,
         // A different grouping of waits is still the same player effort.
-        moves: len - eval.waits,
+        moves: len - waits,
         len,
-    });
+    }
 }
 
 /// The live construction budget and ordering are shared across every
@@ -122,12 +122,18 @@ impl Scheduler<'_> {
 
     /// Schedule a portfolio without relying on the projection for legality,
     /// affordability, or the income attached to a reported point.
-    fn simulate(&self, mut state: State, plan: &[Colony]) -> Evaluation {
+    pub(super) fn simulate(
+        &self,
+        mut state: State,
+        plan: &[Colony],
+        mut observe: impl FnMut(Outcome),
+    ) -> Vec<Action> {
         let horizon = self.horizon;
         let settings = self.settings;
         let hashes = self.hashes;
-        let mut eval = Evaluation::default();
-        record(&mut eval, &state, 0);
+        let mut actions = Vec::new();
+        let mut waits = 0;
+        observe(snapshot(&state, 0, 0, 0));
         if state.system().can_build_makeshift_comm_relay() {
             state.apply_action_raw(&Action::BuildMakeshiftCommRelay, false);
         }
@@ -150,7 +156,7 @@ impl Scheduler<'_> {
 
         let mut month = 0;
         while month <= horizon {
-            record(&mut eval, &state, month);
+            observe(snapshot(&state, month, actions.len(), waits));
             if self.stopped() {
                 break;
             }
@@ -174,7 +180,7 @@ impl Scheduler<'_> {
                     }
                     state.apply_unscored(&Action::Colonize(h), false);
                     task.configure(&mut state, settings, None);
-                    record(&mut eval, &state, month);
+                    observe(snapshot(&state, month, actions.len(), waits));
                 }
 
                 loop {
@@ -213,7 +219,7 @@ impl Scheduler<'_> {
                     let f = task.pending.remove(k);
                     state.apply_unscored(&Action::AddFacility(h, f), false);
                     task.configure(&mut state, settings, Some(f));
-                    record(&mut eval, &state, month);
+                    observe(snapshot(&state, month, actions.len(), waits));
                     if !settings.allow_parallel_builds {
                         break;
                     }
@@ -239,11 +245,11 @@ impl Scheduler<'_> {
                 let months = ((next_cost - state.balance().credits()) / income).ceil() as u32;
                 limit = limit.min(months.max(1));
             }
-            month += state.commit_until_change(limit, &mut eval.actions) as i32;
-            eval.waits += 1;
+            month += state.commit_until_change(limit, &mut actions) as i32;
+            waits += 1;
         }
-        eval.actions.append(state.action_log_mut());
-        eval
+        actions.append(state.action_log_mut());
+        actions
     }
 
     // When the horizon or credits bind, an otherwise good plan can
@@ -368,9 +374,14 @@ impl Scheduler<'_> {
         }
     }
 
-    pub(super) fn batch(&self, archive: &mut Archive, plans: Vec<Plan>, initial: &State) -> bool {
+    pub(super) fn evaluate<T: Send>(
+        &self,
+        plans: Vec<Plan>,
+        initial: &State,
+        score: impl Fn(State, &[Colony]) -> T + Sync,
+    ) -> Vec<(Plan, T)> {
         if self.stopped() || plans.is_empty() {
-            return false;
+            return Vec::new();
         }
         let results: Vec<_> = plans
             .into_par_iter()
@@ -379,12 +390,21 @@ impl Scheduler<'_> {
                 if self.stopped() {
                     return None;
                 }
-                let eval = self.simulate(st.clone(), &plan);
+                let eval = score(st.clone(), &plan);
                 Some((plan, eval))
             })
             .flatten_iter()
             .collect();
         stats::RUN_PLAN_CALLS.fetch_add(results.len() as u64, Relaxed);
+        results
+    }
+
+    pub(super) fn batch(&self, archive: &mut Archive, plans: Vec<Plan>, initial: &State) -> bool {
+        let results = self.evaluate(plans, initial, |state, plan| {
+            let mut eval = Evaluation::default();
+            eval.actions = self.simulate(state, plan, |o| eval.observe(o));
+            eval
+        });
         let mut updated = false;
         for (p, e) in results {
             updated |= archive.insert(p, e);
