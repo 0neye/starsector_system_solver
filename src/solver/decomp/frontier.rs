@@ -27,11 +27,18 @@ use std::time::{Duration, Instant};
 const POPULATIONS: usize = 3;
 const WIDTH: usize = 8;
 const N: usize = STABILITY_FLOORS.len() + DEFENSE_FLOORS.len();
+// Keep profitable intermediate defenses available as parents. A plan
+// just below 1,000 can otherwise lose every slot to less defended
+// colonies before a second mutation gets it across the threshold.
+const BRIDGES: [f64; 3] = [625., 875., 950.];
+const POOLS: usize = N + BRIDGES.len();
 const BATCH: usize = 4 * N;
 const UNCONSTRAINED: usize = STABILITY_FLOORS.len(); // defense 0
 
 fn floor(i: usize) -> (FrontierKind, f64) {
-    if let Some(&s) = STABILITY_FLOORS.get(i) {
+    if i >= N {
+        (FrontierKind::Defense, BRIDGES[i - N])
+    } else if let Some(&s) = STABILITY_FLOORS.get(i) {
         (FrontierKind::Stability, s as f64)
     } else {
         (
@@ -69,7 +76,7 @@ impl Outcome {
 
 #[derive(Default)]
 struct Evaluation {
-    best: [Option<Outcome>; N],
+    best: [Option<Outcome>; POOLS],
     waits: usize,
     actions: Vec<Action>,
 }
@@ -96,6 +103,7 @@ struct Entry {
 #[derive(Default, Clone)]
 struct Archive {
     elites: [Vec<Arc<Entry>>; N],
+    bridges: [Vec<Arc<Entry>>; BRIDGES.len()],
 }
 
 impl Archive {
@@ -105,7 +113,7 @@ impl Archive {
 
     fn keep(&mut self, entry: Arc<Entry>) -> bool {
         let mut improved = false;
-        for (i, elite) in self.elites.iter_mut().enumerate() {
+        for (i, elite) in self.elites.iter_mut().chain(&mut self.bridges).enumerate() {
             let Some(new) = entry.eval.best[i] else {
                 continue;
             };
@@ -118,7 +126,7 @@ impl Archive {
             if index < elite.len() && elite[index].eval.best[i].unwrap().income == new.income {
                 elite.remove(index);
             }
-            if index == 0 {
+            if index == 0 && i < N {
                 improved = true;
             }
             elite.insert(index, Arc::clone(&entry));
@@ -139,8 +147,9 @@ impl Archive {
         } else {
             STABILITY_FLOORS.len()
         };
-        let elite = self.elites[first..=i]
+        let elite = self.elites[first..N.min(i + 1)]
             .iter()
+            .chain(&self.bridges[..(i + 1).saturating_sub(N)])
             .rev()
             .find(|e| !e.is_empty())
             .unwrap_or(&self.elites[UNCONSTRAINED]);

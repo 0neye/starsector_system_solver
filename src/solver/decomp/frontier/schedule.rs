@@ -157,11 +157,10 @@ impl Scheduler<'_> {
             'tasks: for task in &mut tasks {
                 let h = task.hash;
                 if !state.system().planets()[&h].has_colony() {
-                    // The earliest new project takes two months. The
-                    // spend-now policy can then use the buffer to settle
-                    // one last colony even if it cannot build anything.
+                    // New construction takes at least two months. Release
+                    // the buffer once it can only help settle another colony.
                     let reserve = if !task.plan.rush
-                        && (self.reserve_funds || horizon - month >= 2)
+                        && horizon - month >= 2
                         && state.system().planets().values().any(Planet::has_colony)
                     {
                         300_000.0
@@ -337,14 +336,19 @@ impl Scheduler<'_> {
         // When only a few colonies are viable, mutations on the unused
         // planets mostly propose expansions that dilute the safety average.
         // Re-optimize queues and upgrades within the funded subset.
-        for round in 0..200 {
+        for round in 0..300 {
             if self.stopped() {
                 break;
             }
             self.reserve_funds = round % 2 != 0;
             let mut trials = Vec::with_capacity(BATCH);
             for i in 0..BATCH {
-                let mut plan = best.parent(i % N, rng).clone();
+                let target = if round < 200 {
+                    i % N
+                } else {
+                    N + i % BRIDGES.len()
+                };
+                let mut plan = best.parent(target, rng).clone();
                 let mut active = plan.iter().enumerate().filter(|(_, p)| p.active);
                 let count = active.clone().count();
                 if count == 0 {
