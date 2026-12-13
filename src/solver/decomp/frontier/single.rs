@@ -486,8 +486,13 @@ impl Search<'_> {
 
     // A small economy can pay for strong defenses sooner than a whole
     // portfolio. Try one or two producers beside each defensive complex.
-    fn garrisons(&mut self, sites: &[Site]) {
+    fn garrisons(&mut self, sites: &[Site], rng: &mut Rng) {
         let mut plans = Vec::new();
+        let mut consider = |mut plan: Plan, k: usize| {
+            plans.push(plan.clone());
+            plan[k].build |= bit(F::MilitaryBase) | bit(F::HighCommand);
+            plans.push(plan);
+        };
         for (i, site) in sites.iter().enumerate() {
             if self.scheduler.stopped() {
                 return;
@@ -511,13 +516,42 @@ impl Search<'_> {
                     c.promote(a);
                     let mut plan = vec![Colony::default(); sites.len()];
                     plan[i] = c;
-                    plans.push(plan.clone());
-                    plan[i].build |= bit(F::MilitaryBase) | bit(F::HighCommand);
-                    plans.push(plan);
+                    consider(plan, i);
+                }
+            }
+            // With room to finish two full queues, a trading partner can
+            // meet the income floor without diluting average defense much.
+            if self.target.income <= 0. || self.scheduler.horizon < 30 {
+                continue;
+            }
+            let fort = |site: &Site| {
+                let mut c = site.seed(Seed::Defend);
+                c.improve = bit(F::GroundDefenses);
+                c.build &= !bit(F::Waystation);
+                c
+            };
+            let mut primary = fort(site);
+            primary.build |= bit(F::MilitaryBase) | bit(F::HighCommand);
+            for (j, other) in sites.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                for core in [ADMIN, bit(F::GroundDefenses)] {
+                    primary.cores = core;
+                    for port in [false, true] {
+                        primary.free_port = port;
+                        let mut plan = vec![Colony::default(); sites.len()];
+                        plan[i] = primary;
+                        plan[j] = fort(other);
+                        consider(plan, j);
+                    }
                 }
             }
         }
-        self.run(plans);
+        // Only revisit production choices if the new sites improved the result.
+        if self.run(plans) {
+            self.evolve(sites, rng);
+        }
     }
 
     fn polish(&mut self) {
@@ -753,7 +787,7 @@ pub(in crate::solver::decomp) fn search(
             search.trade(&sites);
         }
         if target.metric == Some(Metric::Defense) && !search.scheduler.stopped() {
-            search.garrisons(&sites);
+            search.garrisons(&sites, &mut random);
         }
         search.polish();
     }
