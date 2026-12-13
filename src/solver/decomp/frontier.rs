@@ -53,6 +53,8 @@ impl Rng {
 // distinct incomes each target contributes to the next generation.
 const POPULATIONS: usize = 3;
 const WIDTH: usize = 8;
+// Shorter horizons favor immediate production over a fully developed layout.
+const LONG_HORIZON: i32 = 40;
 const N: usize = STABILITY_FLOORS.len() + DEFENSE_FLOORS.len();
 // Keep profitable intermediate defenses available as parents. A plan
 // just below 1,000 can otherwise lose every slot to less defended
@@ -681,7 +683,7 @@ impl Scheduler<'_> {
             Seed::Cheap,
         ];
         let rush = [Seed::Rush(false), Seed::Rush(true)];
-        let groups = if self.horizon < 40 {
+        let groups = if self.horizon < LONG_HORIZON {
             [&ordinary[..], &rush[..]]
         } else {
             [&ordinary[..], &[]]

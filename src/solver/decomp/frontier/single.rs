@@ -461,6 +461,11 @@ impl Search<'_> {
             if self.scheduler.stopped() {
                 return;
             }
+            let mut consider = |colony| {
+                let mut plan = vec![Colony::default(); sites.len()];
+                plan[i] = colony;
+                plans.push(plan);
+            };
             let mut c = site.seed(Seed::NoFreePort);
             c.improve = bit(F::Population) | bit(F::OrbitalStation);
             c.cores = ADMIN | bit(F::Spaceport) | bit(F::Commerce);
@@ -471,12 +476,27 @@ impl Search<'_> {
             for (j, &a) in site.industries.iter().enumerate() {
                 for (k, &b) in site.industries[..j].iter().enumerate() {
                     for &d in &site.industries[..k] {
-                        let mut plan = vec![Colony::default(); sites.len()];
-                        plan[i] = Colony {
+                        let mut trade = Colony {
                             build: c.build | bit(a) | bit(b) | bit(d),
                             ..c
                         };
-                        plans.push(plan);
+                        consider(trade);
+
+                        // On a short timeline the port upgrade competes with
+                        // defenses. Start a producer instead and improve the
+                        // existing spaceport to finance the remaining queue.
+                        if self.scheduler.horizon < LONG_HORIZON {
+                            trade.improve = bit(F::Spaceport) | bit(F::Commerce);
+                            trade.build &=
+                                !(bit(F::Megaport) | bit(F::Waystation) | bit(F::PatrolHQ));
+                            if self.target.defense > 0. {
+                                trade.set_tier(&GROUND, GROUND.len());
+                            }
+                            for first in [a, b, d] {
+                                trade.first = [Some(first), None, None];
+                                consider(trade);
+                            }
+                        }
                     }
                 }
             }
@@ -749,7 +769,7 @@ pub(in crate::solver::decomp) fn search(
                 balance,
                 &mut rng,
                 &search.scheduler,
-                if target.metric == Some(Metric::Income) && horizon >= 40 {
+                if target.metric == Some(Metric::Income) && horizon >= LONG_HORIZON {
                     12_000
                 } else {
                     4_000
