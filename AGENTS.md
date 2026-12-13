@@ -61,9 +61,10 @@ Key CLI flags: `--income`, `--stability`, `--defense`, `--credits`, `--story-poi
 (SP improvements and industry/structure alpha cores are searched by default).
 
 `--time-limit` bounds search time. The default Pareto solve shares one deadline
-across all targets. It keeps the best schedules found so far and replays the
-winners after search. Both search drivers poll `solver::cancel`. A time cutoff
-is machine-dependent. Single-objective results report `cutoff_occurred`.
+across all targets. All search drivers poll `solver::cancel` and replay winners
+after search. Single-objective results report `cutoff_occurred` if a time
+budget, including one for an earlier phase, limits the search. A cutoff can
+make results depend on machine speed and load.
 
 ```bash
 # Quick ranking: score every system with a reduced deterministic sweep (sparse
@@ -126,10 +127,18 @@ colonies and refines spending on active sites. Only actual schedules can
 win. Replaying a winner must reproduce the reported income, safety metrics
 and elapsed months.
 
-Single-objective search (`solver/decomp.rs`) separates `SystemPlan` choices
-from scheduling. It climbs or evolves plans and simulates their actions
-on a shared timeline. Reach mode minimizes months. Maximize mode keeps the
-best feasible metric within the horizon. Ranking uses its own reduced profiles.
+Reach Goal and Maximize (`solver/decomp/frontier/single.rs`) use the same
+scheduler. They keep feasible leaders, near misses and promising economic
+layouts. Reach Goal searches for a solution one month earlier each time
+it finds a feasible schedule. Maximize compares the requested metric at
+every feasible checkpoint and breaks ties by completion month, then action
+count. Once stability reaches its cap of 10, only timing and action count
+can improve. A final pass removes purchases only if replay confirms a
+better result under this ordering.
+
+Ranking, explicit `SYSTEM_SOLVER_PLAN=climb` comparisons and the greedy
+and late upgrade-placement experiments use the `SystemPlan` simulator and
+hill climb in `solver/decomp.rs`. Ranking uses reduced search profiles.
 
 ### Key types
 

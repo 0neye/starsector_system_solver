@@ -43,13 +43,13 @@ pub enum FacilityUpgradePlacement {
     /// to the settled state without replaying the timeline. Intended for fast
     /// ranking approximations.
     LateApply,
-    /// Discover the built facility set, allocate upgrades, then replay the plan
-    /// with those upgrades inserted as early as possible.
+    /// Include upgrades as soon as the target exists. The population search
+    /// assigns them in the layout. The climb discovers them in a first pass.
     #[default]
     ReplayAsap,
 }
 
-/// Which Level-1 plan-search driver to use.
+/// Which search driver to use for a system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PlanSearch {
     /// Deterministic best-improvement climbs over ranked seed plans.
@@ -104,16 +104,15 @@ impl SolverSettings {
         self
     }
 
-    /// Select the Level-1 plan-search driver (builder form).
+    /// Select the plan-search driver.
     pub fn with_plan_search(mut self, plan_search: PlanSearch) -> Self {
         self.plan_search = plan_search;
         self
     }
 
-    /// Explicit greedy and late placement experiments use the individual
-    /// objective solver. The shared search allocates upgrades in the plan
-    /// and applies them as soon as the target facility exists.
-    pub(crate) fn shared_frontier(self) -> bool {
+    /// The population search assigns upgrades before scheduling. Greedy
+    /// and late placement experiments require the hill-climb simulator.
+    pub(crate) fn uses_schedule_search(self) -> bool {
         self.plan_search == PlanSearch::Evolutionary
             && self.facility_upgrade_placement == FacilityUpgradePlacement::ReplayAsap
     }

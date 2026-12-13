@@ -254,10 +254,7 @@ fn load_systems_from_env() -> Result<HashMap<String, System>, Box<dyn Error>> {
     Ok(parser::load_game_data_from_db(&db, save.as_deref())?)
 }
 
-/// Plan-search driver for the production maximize paths (`--solve`, `--maximize`,
-/// Pareto sweep, TUI). Defaults to the evolutionary driver (better income at
-/// equal budget on multi-planet systems); `SYSTEM_SOLVER_PLAN=climb` forces the
-/// deterministic hill-climb for A/B comparison.
+/// Driver for CLI system searches and the verification and Pareto sweeps.
 fn production_plan_search() -> solver::PlanSearch {
     match std::env::var("SYSTEM_SOLVER_PLAN").as_deref() {
         Ok("climb") | Ok("Climb") | Ok("hill") => solver::PlanSearch::Climb,
@@ -267,9 +264,7 @@ fn production_plan_search() -> solver::PlanSearch {
 
 fn env_solver_settings(include_industry_upgrades: bool) -> SolverSettings {
     use solver::FacilityUpgradePlacement;
-    // Experiment hook: select the facility-upgrade placement (the maximize sim's
-    // most expensive variant is the default `ReplayAsap` two-pass; `LateApply`
-    // and `Greedy` are the cheaper "surrogate" evaluations).
+    // Explicit placement experiments use the hill-climb simulator.
     let placement = match std::env::var("SYSTEM_SOLVER_PLACEMENT").as_deref() {
         Ok("greedy") | Ok("Greedy") => FacilityUpgradePlacement::Greedy,
         Ok("lateapply") | Ok("LateApply") => FacilityUpgradePlacement::LateApply,
@@ -335,7 +330,6 @@ fn test_solver(mut state: State, goal: &Goal, time_limit: u32, settings: SolverS
     println!("\nStarting solver test...");
     println!("Initial state score: {}", state.score() as i32);
 
-    // Default solver: the joint two-level decomposition (shared timeline).
     let results =
         solver::search_system_decomp_with_settings(&mut state, goal, time_limit, settings);
 
@@ -1134,7 +1128,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     if std::env::var_os("SYSTEM_SOLVER_VERIFY").is_some() {
         println!("Loading game data...");
         let systems = load_systems_from_env()?;
-        verify_decomp(&systems, env_solver_settings(true));
+        verify_decomp(
+            &systems,
+            env_solver_settings(true).with_plan_search(production_plan_search()),
+        );
         return Ok(());
     }
 
@@ -1257,7 +1254,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             if show_stats {
                 let total_elapsed = system_start.elapsed().as_secs_f64();
                 let (calls, hits, steps, cands, score_passes, seeds) = decomp_stats::snapshot();
-                if settings.shared_frontier() {
+                if settings.uses_schedule_search() {
                     eprintln!("STATS-TOTAL {name} {total_elapsed:.6}s projected={cands} scheduled={calls}");
                 } else {
                     eprintln!(
@@ -1273,9 +1270,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let settings = SolverSettings {
         include_industry_upgrades: cli.include_industry_upgrades,
         allow_parallel_builds: cli.parallel_builds,
-        // `--solve`/`--maximize` use the evolutionary driver; the ranking path
-        // (`run_rank`) shares this `settings` but always climbs because its
-        // reduced search profiles do not permit the evolutionary driver.
+        // Ranking selects its own reduced profiles.
         plan_search: production_plan_search(),
         ..Default::default()
     };

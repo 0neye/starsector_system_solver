@@ -58,8 +58,8 @@ Commands:
 
 ### Reach-goal, solve, and maximize modes
 
-Without `--rank`, `--solve`, or `--maximize`, the CLI searches for a sequence of
-actions that reaches the requested goal in minimum time.
+Without `--rank`, `--solve`, or `--maximize`, the CLI looks for the earliest
+month when all requested goals can be met together.
 
 - `--income <INCOME>`: minimum net income. Default: `200000` in reach mode and
   `0` as a `--maximize` floor.
@@ -98,10 +98,21 @@ action sequences after the search finishes. This verification takes a little
 extra time. A cutoff can leave some targets unreached. The solver reports
 the best plans it finds, with no guarantee of a global optimum.
 
-The goal search uses a deterministic climb. `--maximize` evolves plans for one
-objective. Set `SYSTEM_SOLVER_PLAN=climb` for an explicit hill-climb comparison.
-In that mode `--solve` runs separate warm-started searches and the time limit
-applies to each target. Cutoffs depend on machine speed and load.
+Reach Goal and `--maximize` use the same construction and cash-flow rules
+as `--solve`. Once Reach Goal finds a plan, it tries to meet all the goals
+one month sooner. Maximize keeps the highest value that meets the other
+floors at the same time. For equal values, it prefers an earlier month and
+then fewer actions. Both modes check whether purchases can be removed
+without losing the result.
+
+The time limit controls search time on your computer. The horizon controls
+how many months can pass in the game. Reach Goal searches up to 1,200
+game months. A result with `cutoff_occurred: true` hit a search budget.
+Even a completed search can miss a better plan or a feasible goal.
+
+Set `SYSTEM_SOLVER_PLAN=climb` for a hill-climb comparison in the CLI.
+In that mode `--solve` runs separate warm-started searches and the time
+limit applies to each target.
 
 ### Ranking
 

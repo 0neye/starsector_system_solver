@@ -712,14 +712,15 @@ pub(in crate::solver::decomp) fn search(
             search.project(&mut sites, &mut rng, limit);
             cutoff_occurred |= should_stop(start, limit);
         }
-        progress::emit(SolverPhase::Polishing);
         search.evolve(&sites, &mut random);
+        progress::emit(SolverPhase::Polishing);
         if target.metric == Some(Metric::Defense) && !search.scheduler.stopped() {
             search.garrisons(&sites);
         }
         search.polish();
     }
     let mut winner = search.winner?;
+    progress::emit(SolverPhase::Confirming);
     winner.trim(&initial, &search.scheduler, target);
     cutoff_occurred |= search.scheduler.stopped();
     progress::emit(SolverPhase::Replaying);

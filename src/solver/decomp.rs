@@ -1,37 +1,11 @@
-//! Two-level decomposition solver.
+//! Search one system on a shared construction timeline and balance.
 //!
-//! The IDA* solver in [`crate::solver::astar`] minimizes total months waited,
-//! but its goal is a threshold in *output* space (net income / defense /
-//! stability) while its only cost is *time*. That mismatch makes the heuristic
-//! weak, and because every build/colonize/toggle action is zero-cost, IDA*
-//! re-explores huge plateaus of action permutations each iteration.
+//! The default population search in `frontier` selects both colony
+//! layouts and build orders. Its single-objective driver optimizes one
+//! metric within a horizon or looks for the earliest feasible month.
 //!
-//! This module attacks the problem the way it actually factors:
-//!
-//! * **Level 1 (outer, [`decomp_search`])** chooses a *system plan* — per planet,
-//!   which facilities, upgrades, items and toggles to include — and searches
-//!   over plans to minimize the months reported by Level 2.
-//! * **Level 2 (inner, [`simulate_plan`])** treats a fixed plan as a nearly
-//!   forced schedule: apply every plan action that is legal+affordable right
-//!   now, and when nothing is immediately doable, `Wait` the smallest
-//!   meaningful interval. Because feasibility is monotonic in time for a fixed
-//!   plan, "build ASAP, wait to the next event" minimizes makespan for it.
-//!
-//! Because the plan is keyed per planet and the simulation runs on the whole
-//! `State`, [`decomp_search`] handles a *multi-planet system on one shared
-//! timeline*: a single `Wait` advances every planet, and credits/cores/story
-//! points/items are spent from the common pool — so it optimizes the true
-//! system-wide goal with correctly shared resources.
-//!
-//! [`search_system_decomp`] is the entry point: one combined plan over the whole
-//! system on a shared timeline and budget.
-//!
-//! The same two-level machinery also runs a *maximize* objective
-//! ([`search_system_maximize`]): instead of minimizing months to a threshold, it
-//! pushes one [`Metric`] as high as possible within a month horizon while holding
-//! the other metrics above floors. Only the Level-2 stop condition and the
-//! Level-1 ranking ([`is_better`]) differ by [`Objective`]; the plan search,
-//! resource sharing and forced schedule are shared verbatim.
+//! The `SystemPlan` hill climb below serves the ranking profiles,
+//! explicit climb comparisons and alternative upgrade placements.
 
 pub(super) mod frontier;
 
@@ -47,7 +21,7 @@ use crate::constants::{FacilityType, Resource, FACILITY_DATA, FACILITY_REQUIREME
 use crate::planet::{upgrade_predecessors, Planet};
 use crate::solver::goal::{AStarSearchResult, Goal, Metric};
 use crate::solver::state::{Action, State};
-use crate::solver::{progress, FacilityUpgradePlacement, PlanSearch, SolverPhase, SolverSettings};
+use crate::solver::{progress, FacilityUpgradePlacement, SolverPhase, SolverSettings};
 
 /// What the search optimizes.
 ///
@@ -55,9 +29,7 @@ use crate::solver::{progress, FacilityUpgradePlacement, PlanSearch, SolverPhase,
 ///   threshold [`Goal`].
 /// * `Maximize` finds the plan whose reachable state has the highest value of
 ///   one [`Metric`] while keeping the *other* metrics above the floors in
-///   `floors`, evaluated over instants up to `horizon_months` game-months. Within
-///   that horizon a faster build-out can win by reaching higher growth sooner, so
-///   the same hill-climb applies — only the ranking direction changes.
+///   `floors`. Ties prefer the earliest month.
 pub enum Objective<'a> {
     Reach(&'a Goal),
     Maximize {
@@ -172,14 +144,6 @@ impl SearchProfile {
         max_nodes_per_seed: 1,
         warm_seeds_only: false,
     };
-
-    /// Whether the evolutionary driver may engage for this profile. Only the
-    /// full production search ([`SearchProfile::FULL`]) qualifies; the reduced
-    /// ranking profiles (`QUICK`/`QUICK_REPAIR`/`BOUND`/`TEMPLATE`) always climb
-    /// so ranking keeps its fast, budget-bounded behavior.
-    pub(crate) fn permits_evolutionary(&self) -> bool {
-        self.top_seed_climbs == TOP_SEED_CLIMBS && self.max_nodes_per_seed == MAX_NODES_PER_SEED
-    }
 }
 
 /// Static facts about the search instance, computed once per solve and threaded
@@ -1909,18 +1873,9 @@ fn planet_set_seed_plans(
 /// memo keyed on this is exact.
 type PlanKey = (Vec<(u64, u64)>, bool);
 
-/// Cache key: the plan structure plus the facility-upgrade placement. [`run_plan`]
-/// is a pure deterministic function of `(initial_state, objective, plan, settings)`;
-/// within one solve the state and objective are fixed, but the surrogate-evaluated
-/// EA scores the same plan under two placements (cheap `LateApply` for offspring,
-/// accurate `ReplayAsap` for finalists), so the placement must be part of the key
-/// or the two would collide. The other `SolverSettings` fields are constant per
-/// solve and so need not be keyed.
-type CacheKey = (PlanKey, FacilityUpgradePlacement);
-
-/// Shared memo of plan -> simulated score for one solve. The seeds' climbs overlap
-/// heavily (they converge into similar plans), which is where the hits come from.
-type PlanCache = Mutex<FxHashMap<CacheKey, PlanScore>>;
+/// Each climb shares scores only within one solve. The starting state,
+/// objective and settings are fixed for the lifetime of this cache.
+type PlanCache = Mutex<FxHashMap<PlanKey, PlanScore>>;
 
 fn plan_key(plan: &SystemPlan) -> PlanKey {
     let mut planets: Vec<(u64, u64)> = plan
@@ -1952,7 +1907,7 @@ fn run_plan_cached(
     settings: SolverSettings,
     cache: &PlanCache,
 ) -> PlanScore {
-    let key = (plan_key(plan), settings.facility_upgrade_placement);
+    let key = plan_key(plan);
     if let Some(score) = cache.lock().unwrap().get(&key) {
         stats::CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return score.clone();
@@ -2663,64 +2618,6 @@ fn lazy_hill_climb(
     }
 }
 
-// ===========================================================================
-// Evolutionary plan search (experimental, gated by `SYSTEM_SOLVER_EA`)
-// ===========================================================================
-//
-// An alternative Level-1 driver: instead of climbing a handful of ranked seeds
-// independently, evolve a *population* of `SystemPlan`s with per-planet uniform
-// crossover. A `SystemPlan` is already a natural genome — one `PlanetPlan`
-// (7 toggles + a facility set) per planet — and crossover recombines
-// independently-good per-planet sub-plans, which restart-from-subset +
-// single-move VND structurally cannot do in one step on the rugged maximize
-// landscape (see `MAXIMIZE_LOCAL_MINIMA.md`).
-//
-// Everything else is reused verbatim: `run_plan_cached` for fitness (shared
-// memo, parallel evaluation), `is_better` for selection ordering (handles the
-// infeasible→feasible gradient), `move_keys`/`apply_move` for legal mutations,
-// and `lazy_hill_climb` for the memetic polish (global exploration by the GA,
-// local exploitation by the existing climb).
-//
-// Shape (per solve):
-//   1. Seed the population from the planet-set seeds + mutated/random fill.
-//   2. Evolve (elitism + tournament + per-planet crossover + move-mutation,
-//      with random immigrants on a stall) for `1 - polish_fraction` of the
-//      wall-clock.
-//   3. Polish: deep-climb the best evolved individuals *and* the best original
-//      seeds. Climbing the seeds guarantees at least the default path's
-//      ranked-seed climbs, so the EA never loses the precise template builds the
-//      tightest floors need.
-// `polish_fraction` and the seed-climb count adapt to the system's seed count.
-//
-// Benchmarked (5-system `system_benchmark.db`, 5 s/point, vs the default climb):
-// +39% mean income, 41/51 points improved, 2 small regressions, 0 points lost,
-// and 4 feasible frontier points the default climb missed entirely. The win
-// comes from the multi-planet systems where the default climb traps in local
-// optima (Beta Bhel +178%, Tyle +36%, Westernesse +24%).
-//
-// Determinism caveat: a seeded SplitMix64 PRNG makes the GA reproducible *given
-// the same generation count*, but the GA/polish boundary is wall-clock-based, so
-// — unlike the node-budget-bounded default climb — the EA's result is not
-// machine-independent even within the deadline. This is acceptable for the
-// maximize/ranking use it targets (already wall-clock-bound in practice); keep
-// the default climb where bit-reproducibility matters (e.g. reach mode).
-
-fn ea_enabled() -> bool {
-    static EA: OnceLock<bool> = OnceLock::new();
-    *EA.get_or_init(|| std::env::var_os("SYSTEM_SOLVER_EA").is_some_and(|v| !v.is_empty()))
-}
-
-/// Whether the EA evaluates its population/offspring with the cheap `LateApply`
-/// surrogate placement (confirming finalists with the accurate placement). Lets
-/// the GA run more generations per wall-clock second. Toggleable for A/B:
-/// `SYSTEM_SOLVER_EA_SURROGATE=0` forces it off, any other non-empty value on.
-fn ea_surrogate_enabled() -> bool {
-    static SUR: OnceLock<bool> = OnceLock::new();
-    *SUR.get_or_init(|| {
-        std::env::var_os("SYSTEM_SOLVER_EA_SURROGATE").is_some_and(|v| !v.is_empty() && v != "0")
-    })
-}
-
 /// Whether the factored lookahead recombines candidate inputs incrementally
 /// (`total - old + new`, O(1)/candidate) vs re-summing all planets (O(planets)).
 /// On by default; `SYSTEM_SOLVER_NO_INCSUM=1` forces the O(planets) path so the
@@ -2730,220 +2627,7 @@ fn incremental_sum_enabled() -> bool {
     *INC.get_or_init(|| std::env::var_os("SYSTEM_SOLVER_NO_INCSUM").is_none())
 }
 
-fn env_usize(key: &str, default: usize) -> usize {
-    env_usize_opt(key).unwrap_or(default)
-}
-
-fn env_usize_at_least(key: &str, default: usize, min: usize) -> usize {
-    env_usize(key, default).max(min)
-}
-
-fn env_usize_opt(key: &str) -> Option<usize> {
-    std::env::var(key).ok().and_then(|v| v.parse().ok())
-}
-
-fn env_f64_opt(key: &str) -> Option<f64> {
-    std::env::var(key)
-        .ok()
-        .and_then(|v| v.parse::<f64>().ok())
-        .filter(|v| v.is_finite())
-}
-
-/// Deterministic SplitMix64 — small, fast, no external `rand` dependency. The
-/// stream is reproducible given the same draw sequence; see the section header
-/// for the wall-clock caveat on the EA's overall determinism.
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: u64) -> Self {
-        Rng(seed)
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    /// Uniform in `0..n` (n must be > 0).
-    fn below(&mut self, n: usize) -> usize {
-        (self.next_u64() % n as u64) as usize
-    }
-
-    fn flip(&mut self) -> bool {
-        self.next_u64() & 1 == 1
-    }
-
-    /// Uniform in `[0, 1)`.
-    fn frac(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
-
-/// EA hyperparameters with per-knob env overrides for tuning without
-/// recompiling. Read once per process (env is constant), like [`ea_enabled`].
-#[derive(Clone, Copy, Debug)]
-struct EaParams {
-    population: usize,
-    elite: usize,
-    tournament: usize,
-    /// Max single moves applied when mutating an offspring (1..=this).
-    mutation_moves: usize,
-    /// Probability an offspring is mutated after crossover.
-    mutation_rate: f64,
-    /// Generations of no incumbent improvement before injecting random
-    /// immigrants (diversity restart) — *not* a termination, unlike the old
-    /// stall stop, which cut exploration short on tight floors.
-    stall_generations: u32,
-    /// Fraction of the wall-clock budget reserved for the memetic polish phase.
-    /// The GA explores in the remaining `1 - polish_fraction`; the polish then
-    /// deep-climbs the best individuals and seeds with the rest. `None` ⇒
-    /// adaptive: scaled down for many-planet systems (where GA exploration is
-    /// the win) and up for small ones (where a baseline-style climb is hard to
-    /// beat). Giving the GA the *bulk* of the budget is load-bearing — running
-    /// the deep climbs first instead starves the GA and erases the wins.
-    polish_fraction: Option<f64>,
-    /// Top-N evolved individuals deep-climbed in the polish.
-    polish_elites: usize,
-    /// Top-N *original* planet-set seeds also deep-climbed in the polish, so the
-    /// EA always does at least the default path's ranked-seed climbs — the
-    /// precise builds the tightest floors need can't be bred away. `None` ⇒
-    /// adaptive: up to 8 of the best seeds (all of them on small systems).
-    seed_climbs: Option<usize>,
-    /// Per-climb node cap for the polish climbs. Sized to let a climb fully
-    /// converge (~20k nodes per the climb path); the wall-clock deadline is the
-    /// real governor.
-    climb_node_cap: u32,
-}
-
-impl EaParams {
-    fn get() -> Self {
-        static PARAMS: OnceLock<EaParams> = OnceLock::new();
-        *PARAMS.get_or_init(|| EaParams {
-            population: env_usize_at_least("SYSTEM_SOLVER_EA_POP", 56, 1),
-            elite: env_usize_at_least("SYSTEM_SOLVER_EA_ELITE", 6, 1),
-            tournament: env_usize_at_least("SYSTEM_SOLVER_EA_TOUR", 3, 1),
-            mutation_moves: env_usize_at_least("SYSTEM_SOLVER_EA_MUT", 2, 1),
-            mutation_rate: 0.9,
-            stall_generations: env_usize("SYSTEM_SOLVER_EA_STALL", 6) as u32,
-            polish_fraction: env_f64_opt("SYSTEM_SOLVER_EA_POLISH_FRAC"),
-            polish_elites: env_usize_at_least("SYSTEM_SOLVER_EA_POLISH", 4, 1),
-            seed_climbs: env_usize_opt("SYSTEM_SOLVER_EA_SEED_CLIMBS"),
-            climb_node_cap: env_usize_at_least("SYSTEM_SOLVER_EA_CLIMB_NODES", 60_000, 1) as u32,
-        })
-    }
-}
-
-/// A random plan over the system's planets: each optional planet is colonized by
-/// a coin flip, each developed planet gets random toggles and a random subset of
-/// its statically-buildable facilities (with prerequisite chains pulled in so no
-/// gene is inert).
-fn ea_random_plan(state: &State, ctx: &SearchContext, rng: &mut Rng) -> SystemPlan {
-    let mut planets = HashMap::new();
-    for (hash, planet) in state.system().planets() {
-        let pre_colonized = planet.has_colony();
-        let colonize = pre_colonized || rng.flip();
-        let pplan = if colonize {
-            let mut facilities: HashSet<FacilityType> = ctx
-                .relevant_facilities(*hash)
-                .iter()
-                .copied()
-                .filter(|_| rng.flip())
-                .collect();
-            for ft in facilities.iter().copied().collect::<Vec<_>>() {
-                for pre in upgrade_predecessors(ft) {
-                    facilities.insert(*pre);
-                }
-            }
-            PlanetPlan {
-                colonize,
-                free_port: rng.flip(),
-                hazard_pay: rng.flip(),
-                upgrade_admin: rng.flip(),
-                improvements: rng.flip(),
-                alpha_cores: rng.flip(),
-                install_items: ctx.allow_install_items && rng.flip(),
-                facilities,
-            }
-        } else {
-            PlanetPlan::default()
-        };
-        planets.insert(*hash, pplan);
-    }
-    SystemPlan {
-        planets,
-        makeshift_comm_relay: state.system().can_build_makeshift_comm_relay() && rng.flip(),
-    }
-}
-
-/// Per-planet uniform crossover: for each planet the child inherits one parent's
-/// whole `PlanetPlan`, and the relay flag from one parent. Recombining whole
-/// per-planet sub-plans is the EA's edge over single-move local search.
-fn ea_crossover(a: &SystemPlan, b: &SystemPlan, rng: &mut Rng) -> SystemPlan {
-    let mut planets = HashMap::with_capacity(a.planets.len());
-    for (hash, ap) in &a.planets {
-        let chosen = if rng.flip() {
-            ap
-        } else {
-            b.planets.get(hash).unwrap_or(ap)
-        };
-        planets.insert(*hash, chosen.clone());
-    }
-    SystemPlan {
-        planets,
-        makeshift_comm_relay: if rng.flip() {
-            a.makeshift_comm_relay
-        } else {
-            b.makeshift_comm_relay
-        },
-    }
-}
-
-/// Apply 1..=`max_moves` random legal single moves (the same `MoveKey` set the
-/// climb walks), so mutations stay legal and meaningful by construction.
-fn ea_mutate(
-    state: &State,
-    ctx: &SearchContext,
-    mut plan: SystemPlan,
-    rng: &mut Rng,
-    max_moves: usize,
-) -> SystemPlan {
-    let n = 1 + rng.below(max_moves.max(1));
-    for _ in 0..n {
-        let keys = move_keys(state, ctx, &plan);
-        if keys.is_empty() {
-            break;
-        }
-        let key = keys[rng.below(keys.len())];
-        if let Some(next) = apply_move(state, ctx, &plan, key) {
-            plan = next;
-        }
-    }
-    plan
-}
-
-/// Tournament selection: sample `k` population members, return the best by
-/// [`is_better`].
-fn ea_tournament<'a>(
-    pop: &'a [(SystemPlan, PlanScore)],
-    objective: &Objective,
-    rng: &mut Rng,
-    k: usize,
-) -> &'a (SystemPlan, PlanScore) {
-    let mut best = &pop[rng.below(pop.len())];
-    for _ in 1..k.max(1) {
-        let cand = &pop[rng.below(pop.len())];
-        if is_better(objective, &cand.1, &cand.0, &best.1, &best.0) {
-            best = cand;
-        }
-    }
-    best
-}
-
-/// Sort scored plans best-first, mirroring the [`is_better`] total order. Shared
-/// by the default path's seed ranking and the EA's per-generation/final sorts.
+/// Sort the climb seeds by the same ordering used to accept a move.
 fn sort_plans_by_score(pop: &mut [(SystemPlan, PlanScore)], objective: &Objective) {
     pop.sort_by(|a, b| {
         if is_better(objective, &a.1, &a.0, &b.1, &b.0) {
@@ -2971,8 +2655,7 @@ fn score_plans(
 ) -> Vec<(SystemPlan, PlanScore)> {
     // Hash outside the lock (each `plan_key` allocs + sorts), then reuse these
     // keys when inserting misses so each plan is keyed only once per batch.
-    let placement = settings.facility_upgrade_placement;
-    let keys: Vec<CacheKey> = plans.iter().map(|p| (plan_key(p), placement)).collect();
+    let keys: Vec<_> = plans.iter().map(plan_key).collect();
     let mut results: Vec<Option<PlanScore>> = {
         let guard = cache.lock().unwrap();
         keys.iter().map(|k| guard.get(k).cloned()).collect()
@@ -3005,349 +2688,7 @@ fn score_plans(
         .collect()
 }
 
-/// Deep-climb a set of candidates in parallel via [`lazy_hill_climb`]. Each
-/// climb gets its own `State` clone (`!Sync`), the same per-climb node cap, and
-/// the shared wall-clock deadline. Returns the climbed candidates and the total
-/// nodes spent.
-#[allow(clippy::too_many_arguments)]
-fn ea_climb_set(
-    state: &State,
-    ctx: &SearchContext,
-    objective: &Objective,
-    settings: SolverSettings,
-    cache: &PlanCache,
-    candidates: Vec<(SystemPlan, PlanScore)>,
-    per_climb_nodes: u32,
-    start: Instant,
-    deadline: Duration,
-) -> (Vec<(SystemPlan, PlanScore)>, u32) {
-    if candidates.is_empty() {
-        return (Vec::new(), 0);
-    }
-    // Pre-clone the start state per climb (sequentially: `State` is `!Sync`).
-    let work: Vec<(State, SystemPlan, PlanScore)> = candidates
-        .into_iter()
-        .map(|(p, s)| (state.clone(), p, s))
-        .collect();
-    let climbed: Vec<((SystemPlan, PlanScore), u32)> = work
-        .into_par_iter()
-        .map(|(st, plan, score)| {
-            let mut n = 0u32;
-            let (p, s) = lazy_hill_climb(
-                &st,
-                ctx,
-                objective,
-                settings,
-                plan,
-                score,
-                per_climb_nodes,
-                &mut n,
-                cache,
-                start,
-                deadline,
-            );
-            ((p, s), n)
-        })
-        .collect();
-    let nodes: u32 = climbed.iter().map(|(_, n)| n).sum();
-    let out = climbed.into_iter().map(|(ps, _)| ps).collect();
-    (out, nodes)
-}
-
-/// Evolve a population of plans from `seeds`, then memetically polish the top
-/// elites with [`lazy_hill_climb`]. Returns the best plan, its score, and the
-/// number of plan evaluations spent (cache hits included, mirroring the climb
-/// path's node accounting).
-#[allow(clippy::too_many_arguments)]
-fn ea_search(
-    state: &State,
-    ctx: &SearchContext,
-    objective: &Objective,
-    settings: SolverSettings,
-    seeds: Vec<SystemPlan>,
-    cache: &PlanCache,
-    params: EaParams,
-    start: Instant,
-    deadline: Duration,
-) -> Option<(SystemPlan, PlanScore, u32)> {
-    let mut rng = Rng::new(0x5EED_C0DE_1234_9ABC ^ seeds.len() as u64);
-    let mut nodes: u32 = 0;
-
-    // Surrogate-accelerated evaluation. Score the GA population/offspring with the
-    // cheap `LateApply` placement (~1.9x more plan evals per second), so the GA
-    // explores more generations; then confirm the finalists with the accurate
-    // `ReplayAsap` placement before any winner is chosen, so a `LateApply`
-    // mis-estimate can never decide the result. Only meaningful when the accurate
-    // placement is the expensive two-pass and upgrades are enabled; otherwise
-    // `cheap_settings == settings` and the path is identical to the plain EA.
-    let surrogate = ea_surrogate_enabled()
-        && settings.facility_upgrade_placement == FacilityUpgradePlacement::ReplayAsap
-        && settings.include_industry_upgrades;
-    let cheap_settings = if surrogate {
-        settings.with_facility_upgrade_placement(FacilityUpgradePlacement::LateApply)
-    } else {
-        settings
-    };
-
-    // Retain the deduped original planet-set seeds: they seed the population
-    // *and* (the best of them) get a guaranteed deep climb in the polish, so the
-    // EA never loses the default path's ranked-seed climbs.
-    let mut seed_pool: Vec<SystemPlan> = Vec::new();
-    let mut seed_seen: HashSet<PlanKey> = HashSet::new();
-    for seed in seeds {
-        if seed_seen.insert(plan_key(&seed)) {
-            seed_pool.push(seed);
-        }
-    }
-    if seed_pool.is_empty() {
-        return None;
-    }
-
-    // Keep a fully evaluated accurate incumbent before spending time on the GA,
-    // including when offspring use the surrogate. Never return a surrogate score
-    // merely because the deadline/cancel flag prevents final confirmation.
-    if should_stop(start, deadline) {
-        return None;
-    }
-    let seed_score = run_plan_cached(state, objective, &seed_pool[0], settings, cache);
-    nodes += 1;
-    let mut finalists = vec![(seed_pool[0].clone(), seed_score)];
-
-    progress::emit(SolverPhase::Evolving);
-
-    // Initial population: the seeds first (diverse basins), then mutated seed
-    // variants and random plans to fill, deduped by canonical plan key so no
-    // slot is spent on a known genome.
-    let mut seen: HashSet<PlanKey> = HashSet::new();
-    let mut pop_plans: Vec<SystemPlan> = Vec::new();
-    for seed in &seed_pool {
-        if pop_plans.len() >= params.population {
-            break;
-        }
-        if seen.insert(plan_key(seed)) {
-            pop_plans.push(seed.clone());
-        }
-    }
-    let mut guard = 0usize;
-    let fill_cap = params.population.saturating_mul(8).max(8);
-    while pop_plans.len() < params.population && guard < fill_cap && !should_stop(start, deadline) {
-        guard += 1;
-        let plan = if !pop_plans.is_empty() && rng.flip() {
-            let base = pop_plans[rng.below(pop_plans.len())].clone();
-            ea_mutate(state, ctx, base, &mut rng, params.mutation_moves)
-        } else {
-            ea_random_plan(state, ctx, &mut rng)
-        };
-        if seen.insert(plan_key(&plan)) {
-            pop_plans.push(plan);
-        }
-    }
-
-    let mut pop = score_plans(
-        state,
-        objective,
-        cheap_settings,
-        cache,
-        pop_plans,
-        start,
-        deadline,
-    );
-    nodes += pop.len() as u32;
-    sort_plans_by_score(&mut pop, objective);
-
-    // Reserve ~40% of the wall-clock for the polish. This is the knee of the
-    // GA/polish tradeoff measured over the benchmark (3 runs per point): the GA
-    // finds the winning *basin* early so it doesn't need most of the clock, while
-    // deeper polish protects the few fragile points whose un-lucky GA result can
-    // fall below baseline. Sweeping the reserve, the worst single-point regression
-    // vs the default climb was 0.15→−33%, 0.30→−21%, 0.40→−11%, 0.50→−25%, with
-    // the mean win essentially flat (~+34%) throughout. 0.40 wins the downside.
-    let size = seed_pool.len();
-    let polish_fraction = params.polish_fraction.unwrap_or(0.40).clamp(0.0, 0.9);
-    // Climb up to 8 of the best seeds in the polish; on a small system that is
-    // *all* of them, making the EA's polish a superset of the default path's
-    // ranked-seed climbs.
-    let seed_climbs = params.seed_climbs.unwrap_or_else(|| size.min(8));
-
-    // The GA explores until the polish reserve; the polish then exploits with
-    // the remaining wall-clock. The GA *must* get the bulk of the budget — an
-    // experiment running the deep climbs first (to guarantee a baseline floor)
-    // starved the GA and collapsed the win from +36% to ~0%.
-    let ga_deadline = Duration::from_secs_f64(deadline.as_secs_f64() * (1.0 - polish_fraction));
-
-    let mut generations = 0u32;
-    let mut stagnation = 0u32;
-    while !pop.is_empty() && !should_stop(start, ga_deadline) {
-        generations += 1;
-        let target = params.population.saturating_sub(params.elite).max(1);
-        // Elites carried forward; track their keys so offspring don't duplicate
-        // a survivor (a duplicate would waste an evaluation).
-        let mut child_seen: HashSet<PlanKey> = pop
-            .iter()
-            .take(params.elite)
-            .map(|(p, _)| plan_key(p))
-            .collect();
-        let mut children: Vec<SystemPlan> = Vec::with_capacity(target);
-
-        // On a prolonged stall, spend part of the brood on fresh random
-        // immigrants to escape a converged population (diversity restart)
-        // instead of terminating early.
-        let immigrants = if stagnation >= params.stall_generations {
-            target / 4
-        } else {
-            0
-        };
-
-        let mut attempts = 0usize;
-        let attempt_cap = target.saturating_mul(6).max(6);
-        while children.len() < target && attempts < attempt_cap && !should_stop(start, ga_deadline)
-        {
-            attempts += 1;
-            let child = if children.len() < immigrants {
-                ea_random_plan(state, ctx, &mut rng)
-            } else {
-                let pa = &ea_tournament(&pop, objective, &mut rng, params.tournament).0;
-                let pb = &ea_tournament(&pop, objective, &mut rng, params.tournament).0;
-                let mut c = ea_crossover(pa, pb, &mut rng);
-                if rng.frac() < params.mutation_rate {
-                    c = ea_mutate(state, ctx, c, &mut rng, params.mutation_moves);
-                }
-                c
-            };
-            if child_seen.insert(plan_key(&child)) {
-                children.push(child);
-            }
-        }
-        // If dedup starved the brood (small / converged populations), inject
-        // fresh random blood rather than shrinking the generation.
-        let mut random_guard = 0usize;
-        while children.len() < target
-            && random_guard < attempt_cap
-            && !should_stop(start, ga_deadline)
-        {
-            random_guard += 1;
-            let child = ea_random_plan(state, ctx, &mut rng);
-            if child_seen.insert(plan_key(&child)) {
-                children.push(child);
-            }
-        }
-        if children.is_empty() {
-            break;
-        }
-
-        let scored_children = score_plans(
-            state,
-            objective,
-            cheap_settings,
-            cache,
-            children,
-            start,
-            ga_deadline,
-        );
-        nodes += scored_children.len() as u32;
-
-        let prev_best_key = plan_key(&pop[0].0);
-        let mut next: Vec<(SystemPlan, PlanScore)> = pop.into_iter().take(params.elite).collect();
-        next.extend(scored_children);
-        sort_plans_by_score(&mut next, objective);
-        next.truncate(params.population);
-        pop = next;
-
-        if plan_key(&pop[0].0) == prev_best_key {
-            stagnation += 1;
-        } else {
-            stagnation = 0;
-        }
-    }
-
-    if std::env::var_os("SYSTEM_SOLVER_EA_TRACE").is_some() {
-        eprintln!(
-            "EA size={size} gens={generations} nodes={nodes} polish_frac={polish_fraction:.2} seed_climbs={seed_climbs}"
-        );
-    }
-
-    progress::emit(SolverPhase::Polishing);
-
-    // Memetic polish: deep-climb the GA's best evolved individuals *and* the
-    // best original seeds (the latter guarantees at least the default path's
-    // ranked-seed climbs — the precise builds the tightest floors need). Each
-    // climb runs in parallel to the full deadline.
-    //
-    // WHICH plans to polish is chosen by the GA's ranking (cheap under the
-    // surrogate); the climbs and every downstream comparison run on the accurate
-    // `settings`, so a `LateApply` mis-estimate can never decide the winner.
-    let mut polish_keys: HashSet<PlanKey> = HashSet::new();
-    let mut polish_plans: Vec<SystemPlan> = Vec::new();
-    for (plan, _) in pop.iter().take(params.polish_elites) {
-        if polish_keys.insert(plan_key(plan)) {
-            polish_plans.push(plan.clone());
-        }
-    }
-    if seed_climbs > 0 {
-        let mut ranked_seeds = score_plans(
-            state, objective, settings, cache, seed_pool, start, deadline,
-        );
-        sort_plans_by_score(&mut ranked_seeds, objective);
-        for (plan, _) in ranked_seeds.into_iter().take(seed_climbs) {
-            if polish_keys.insert(plan_key(&plan)) {
-                polish_plans.push(plan);
-            }
-        }
-    }
-    // Re-score the polish set with the accurate placement so each climb starts
-    // from a true incumbent (a no-op cache hit when not surrogate-evaluating).
-    let polish_set = score_plans(
-        state,
-        objective,
-        settings,
-        cache,
-        polish_plans,
-        start,
-        deadline,
-    );
-
-    if !polish_set.is_empty() && !should_stop(start, deadline) {
-        let (climbed, used) = ea_climb_set(
-            state,
-            ctx,
-            objective,
-            settings,
-            cache,
-            polish_set,
-            params.climb_node_cap,
-            start,
-            deadline,
-        );
-        nodes += used;
-        finalists.extend(climbed);
-    } else {
-        finalists.extend(polish_set);
-    }
-
-    progress::emit(SolverPhase::Confirming);
-
-    // Confirm the strongest GA individuals under the accurate placement too, so a
-    // genuinely-best surrogate-found plan that was not selected for a climb can
-    // still win. Cache hits when not surrogate-evaluating, so this is free there.
-    let confirm_n = params.elite.max(params.polish_elites);
-    let confirm_plans: Vec<SystemPlan> = pop.into_iter().take(confirm_n).map(|(p, _)| p).collect();
-    finalists.extend(score_plans(
-        state,
-        objective,
-        settings,
-        cache,
-        confirm_plans,
-        start,
-        deadline,
-    ));
-
-    sort_plans_by_score(&mut finalists, objective);
-    let best = finalists.into_iter().next()?;
-    Some((best.0, best.1, nodes))
-}
-
-/// Level 1 (outer): two-level decomposition solve over the given state's planets
-/// on a single shared timeline, optimizing `objective`.
+/// Run the seeded hill climb for a ranking or an explicit comparison.
 ///
 /// First [`planet_set_seed_plans`] generates planet-set basins (a maximal
 /// "colonize everything" plan is often infeasible for a system-wide goal). Then
@@ -3389,37 +2730,6 @@ fn decomp_search_objective(
         seed_plans.len() as u64,
         std::sync::atomic::Ordering::Relaxed,
     );
-
-    // Evolutionary driver: evolve a population from the seeds instead of
-    // climbing the top-ranked few independently. Same fitness, ordering,
-    // mutation operators and memetic polish (`lazy_hill_climb`) as the default
-    // path. Engages only for full-profile maximize search when the settings
-    // request it (the production single-objective maximize path) or when the
-    // `SYSTEM_SOLVER_EA` env override opts in; reach mode and the reduced
-    // ranking profiles always climb (determinism / ranking speed).
-    let use_evolutionary = objective.metric().is_some()
-        && profile.permits_evolutionary()
-        && (ea_enabled() || settings.plan_search == PlanSearch::Evolutionary);
-    if use_evolutionary {
-        let cache: PlanCache = Mutex::new(FxHashMap::default());
-        let params = EaParams::get();
-        let (best_plan, best, nodes) = match ea_search(
-            initial_state,
-            &ctx,
-            objective,
-            settings,
-            seed_plans,
-            &cache,
-            params,
-            start,
-            deadline,
-        ) {
-            Some(found) => found,
-            None => return (None, None),
-        };
-        let cutoff_occurred = should_stop(start, deadline);
-        return search_result(best_plan, best, nodes, cutoff_occurred);
-    }
 
     // Score every seed once (cheap relative to a climb), rank them, and climb
     // only the most promising few: most seeds converge into the same basins, so
@@ -3531,9 +2841,7 @@ fn search_result(
     (Some(result), Some(best_plan))
 }
 
-/// Reach-mode entry: minimize the months needed to satisfy `goal`. Thin wrapper
-/// over [`decomp_search_objective`] preserving the original public signature the
-/// CLI and test suite call.
+/// Minimize the months needed to satisfy all of the requested thresholds.
 pub fn decomp_search(
     initial_state: &mut State,
     goal: &Goal,
@@ -3555,7 +2863,7 @@ pub fn decomp_search_with_settings(
     settings: SolverSettings,
 ) -> Option<AStarSearchResult> {
     let objective = Objective::Reach(goal);
-    if settings.shared_frontier() {
+    if settings.uses_schedule_search() {
         return frontier::single::search(initial_state, &objective, time_limit, settings);
     }
     decomp_search_objective(
@@ -3599,7 +2907,7 @@ pub fn decomp_search_maximize_with_settings(
     time_limit: u32,
     settings: SolverSettings,
 ) -> Option<AStarSearchResult> {
-    if settings.shared_frontier() {
+    if settings.uses_schedule_search() {
         let objective = Objective::Maximize {
             metric,
             floors,

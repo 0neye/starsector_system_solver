@@ -99,7 +99,7 @@ pub(crate) fn solve_samples(
     time_limit: u32,
     settings: SolverSettings,
 ) -> Vec<ParetoPoint> {
-    if settings.shared_frontier() {
+    if settings.uses_schedule_search() {
         return super::decomp::frontier::search(system, balance, horizon, time_limit, settings);
     }
     let mut samples = Vec::new();

@@ -11,7 +11,7 @@ pub(super) mod single;
 
 use self::projection::{Seed, Site};
 use self::schedule::{snapshot, Scheduler};
-use super::{should_stop, Rng};
+use super::should_stop;
 use crate::constants::FacilityType as F;
 use crate::planet::{upgrade_predecessors, Planet};
 use crate::solver::pareto::{FrontierKind, ParetoPoint, DEFENSE_FLOORS, STABILITY_FLOORS};
@@ -22,6 +22,32 @@ use crate::system::System;
 use rustc_hash::FxHashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// SplitMix64 keeps the proposal stream reproducible for a fixed budget.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Rng(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in `0..n` (n must be > 0).
+    fn below(&mut self, n: usize) -> usize {
+        (self.next_u64() % n as u64) as usize
+    }
+
+    fn flip(&mut self) -> bool {
+        self.next_u64() & 1 == 1
+    }
+}
 
 // Independent restarts are merged in seed order. Width limits how many
 // distinct incomes each target contributes to the next generation.
