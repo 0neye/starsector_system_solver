@@ -1,6 +1,6 @@
 //! Optimize one objective on the shared construction timeline.
 
-use super::super::{Objective, COLONIZE_COST};
+use super::super::{factored_planet, Objective, COLONIZE_COST};
 use super::*;
 use crate::constants::FACILITY_DATA;
 use crate::solver::{AStarSearchResult, Metric};
@@ -62,6 +62,11 @@ impl Target {
             (earnings - safety * 2., benefit, -o.month, effort),
         ]
     }
+}
+
+// Reserving credits only affects a priority queue.
+fn has_priority(plan: &Plan) -> bool {
+    plan.iter().any(|c| c.active && c.rush)
 }
 
 struct Trial {
@@ -163,6 +168,35 @@ struct Winner {
 }
 
 impl Winner {
+    // Concentrate local changes on what the winner actually paid for.
+    // Its original layout may also include several unbuilt queues.
+    fn funded(&self, initial: &State, hashes: &[u64]) -> Plan {
+        let mut plan = self.plan.clone();
+        for (c, h) in plan.iter_mut().zip(hashes) {
+            c.active = initial.system().planets()[h].has_colony();
+            c.build = 0;
+            c.cores = 0;
+            c.improve = 0;
+            c.items = 0;
+        }
+        for action in &self.actions[..self.outcome.len] {
+            let Some(hash) = factored_planet(action) else {
+                continue;
+            };
+            let c = &mut plan[hashes.iter().position(|&h| h == hash).unwrap()];
+            match *action {
+                Action::Colonize(_) => c.active = true,
+                Action::AddFacility(_, f) => c.build |= bit(f),
+                Action::AddImprovement(_, f) => c.improve |= bit(upgrade_root(f)),
+                Action::AddAlphaCore(_, f) => c.cores |= bit(upgrade_root(f)),
+                Action::UpgradeAdmin(_) => c.cores |= ADMIN,
+                Action::InstallItem(_, _, item) => c.items |= 1 << item as u8,
+                _ => {}
+            }
+        }
+        plan
+    }
+
     // A goal can be reached while other queues are still building. Remove
     // purchases and upgrades backwards, so a dependent action disappears
     // before its prerequisite. Keep only improvements on a legal replay.
@@ -336,7 +370,7 @@ impl Search<'_> {
     // On a tight budget the cheapest available build can starve a more
     // profitable one. For a single active queue, test reserving cash for
     // each opening pair when the starting balance cannot fund the layout.
-    fn openings(&self, plan: &Plan, trials: &mut Vec<Plan>, seen: &mut FxHashSet<Plan>) {
+    fn openings(&self, plan: &Plan, mut propose: impl FnMut(Plan)) {
         let mut active = plan.iter().enumerate().filter(|(_, c)| c.active);
         let Some((k, &c)) = active.next() else { return };
         if active.next().is_some() {
@@ -354,11 +388,105 @@ impl Search<'_> {
                 trial[k].rush = true;
                 trial[k].promote(second);
                 trial[k].promote(first);
-                if seen.insert(trial.clone()) {
-                    trials.push(trial);
+                propose(trial);
+            }
+        }
+    }
+
+    // Reuse a productive queue on a different site without duplicating
+    // its upgrades. Also try moving each funded improvement or core.
+    fn transfers(&self, plan: &Plan, mut propose: impl FnMut(Plan)) {
+        for &c in plan.iter().filter(|c| c.active) {
+            for (k, &other) in plan.iter().enumerate() {
+                let replacement = Colony {
+                    cores: other.cores,
+                    improve: other.improve,
+                    items: other.items,
+                    ..c
+                };
+                if replacement != other {
+                    let mut trial = plan.clone();
+                    trial[k] = replacement;
+                    propose(trial);
                 }
             }
         }
+        for core in [false, true] {
+            let mut used = Vec::new();
+            let mut free = Vec::new();
+            for (k, &c) in plan.iter().enumerate().filter(|(_, c)| c.active) {
+                let mut targets = if self.scheduler.settings.include_industry_upgrades {
+                    c.targets()
+                } else {
+                    0
+                };
+                if core {
+                    targets |= ADMIN;
+                }
+                let mask = if core { c.cores } else { c.improve };
+                while targets != 0 {
+                    let flag = targets & targets.wrapping_neg();
+                    targets ^= flag;
+                    if flag & mask == 0 {
+                        free.push((k, flag));
+                    } else {
+                        used.push((k, flag));
+                    }
+                }
+            }
+            for (i, from) in used {
+                if self.scheduler.stopped() {
+                    return;
+                }
+                for &(j, to) in &free {
+                    let mut trial = plan.clone();
+                    if core {
+                        trial[i].cores ^= from;
+                        trial[j].cores |= to;
+                    } else {
+                        trial[i].improve ^= from;
+                        trial[j].improve |= to;
+                    }
+                    propose(trial);
+                }
+            }
+        }
+    }
+
+    // A small economy can pay for strong defenses sooner than a whole
+    // portfolio. Try one or two producers beside each defensive complex.
+    fn garrisons(&mut self, sites: &[Site]) {
+        let mut plans = Vec::new();
+        for (i, site) in sites.iter().enumerate() {
+            if self.scheduler.stopped() {
+                return;
+            }
+            let producers = site
+                .industries
+                .iter()
+                .copied()
+                .filter(|f| !matches!(f, F::MilitaryBase | F::Commerce));
+            for a in producers.clone() {
+                for b in producers.clone() {
+                    let mut c = Colony {
+                        active: true,
+                        build: bit(a) | bit(b) | bit(F::PatrolHQ),
+                        improve: bit(F::GroundDefenses),
+                        cores: bit(F::GroundDefenses),
+                        ..Colony::default()
+                    };
+                    c.set_tier(&STATIONS, STATIONS.len());
+                    c.set_tier(&GROUND, GROUND.len());
+                    c.promote(a);
+                    let mut plan = vec![Colony::default(); sites.len()];
+                    plan[i] = c;
+                    plans.push(plan.clone());
+                    plan[i].build |= bit(F::MilitaryBase) | bit(F::HighCommand);
+                    plans.push(plan);
+                }
+            }
+        }
+        self.run(plans);
     }
 
     fn polish(&mut self) {
@@ -377,21 +505,29 @@ impl Search<'_> {
                 break;
             }
             let prev = *rank;
+            let winner = self.winner.as_ref().filter(|w| !w.plan.is_empty());
+            let funded = winner.map(|w| w.funded(self.initial, self.scheduler.hashes));
             let mut sources = vec![parent];
-            if let Some(w) = &self.winner {
-                if !w.plan.is_empty() && *parent != w.plan {
-                    sources.push(&w.plan);
+            for plan in winner.map(|w| &w.plan).into_iter().chain(&funded) {
+                if !sources.contains(&plan) {
+                    sources.push(plan);
                 }
             }
             let mut trials = self.scheduler.neighbors(&sources, &mut seen);
+            let mut propose = |trial: Plan| {
+                if seen.insert(trial.clone()) {
+                    trials.push(trial);
+                }
+            };
+            self.transfers(funded.as_ref().unwrap_or(parent), &mut propose);
             for plan in sources {
-                self.openings(plan, &mut trials, &mut seen);
+                self.openings(plan, &mut propose);
             }
-            let mut better = false;
-            for reserve in [false, true] {
-                self.scheduler.reserve_funds = reserve;
-                better |= self.run(trials.clone());
-            }
+            let reserved = trials.iter().filter(|p| has_priority(p)).cloned().collect();
+            self.scheduler.reserve_funds = false;
+            let mut better = self.run(trials);
+            self.scheduler.reserve_funds = true;
+            better |= self.run(reserved);
             if !better && self.parents.leaders[0][0].0 <= prev {
                 break;
             }
@@ -420,7 +556,9 @@ impl Search<'_> {
                 self.scheduler.settings,
                 true,
             );
-            trials.retain(|p| seen.insert((self.scheduler.reserve_funds, p.clone())));
+            trials.retain(|p| {
+                seen.insert((self.scheduler.reserve_funds && has_priority(p), p.clone()))
+            });
             let prev = self.parents.leaders[0][0].0;
             if self.run(trials) || self.parents.leaders[0][0].0 > prev {
                 stall = 0;
@@ -576,6 +714,9 @@ pub(in crate::solver::decomp) fn search(
         }
         progress::emit(SolverPhase::Polishing);
         search.evolve(&sites, &mut random);
+        if target.metric == Some(Metric::Defense) && !search.scheduler.stopped() {
+            search.garrisons(&sites);
+        }
         search.polish();
     }
     let mut winner = search.winner?;
