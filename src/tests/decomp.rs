@@ -26,12 +26,18 @@ fn event_wait_stops_at_completion_and_round_trips() {
     for _ in 0..2 {
         monthly.apply_action_raw(&Action::Wait(1), false);
     }
-    assert_eq!(state.wait_until_change(12), 2);
-    assert_eq!(state.action_log().last(), Some(&Action::Wait(2)));
+    let mut schedule = Vec::new();
+    assert_eq!(state.commit_until_change(12, &mut schedule), 2);
     assert_eq!(state.get_deep_hash(), monthly.get_deep_hash());
-    state.undo_last_action(false);
-    assert_eq!(state.action_log(), before.action_log());
-    assert_eq!(state.get_deep_hash(), before.get_deep_hash());
+    assert!(state.action_log().is_empty());
+    assert_eq!(schedule.pop(), Some(Action::Wait(2)));
+    assert_eq!(&schedule, before.action_log());
+
+    let mut replay = before.clone();
+    replay.apply_action_raw(&Action::Wait(2), false);
+    assert_eq!(replay.get_deep_hash(), state.get_deep_hash());
+    replay.undo_last_action(false);
+    assert_eq!(replay.get_deep_hash(), before.get_deep_hash());
 }
 
 #[test]

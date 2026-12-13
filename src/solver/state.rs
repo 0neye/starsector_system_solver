@@ -526,22 +526,24 @@ impl State {
                     .set_has_colony(true);
             }
             Action::Wait(months) => {
-                self.advance_time(*months, false, debug);
+                self.wait(*months, debug);
             }
         }
     }
 
-    /// Advance a freshly scored schedule to the next change in growth tier,
-    /// construction or free-port maturity, or the scheduler's affordability
-    /// limit. Record one ordinary reversible Wait for exactly those months.
-    pub(super) fn wait_until_change(&mut self, limit: u32) -> u32 {
+    /// Finish the current batch of a forward-only simulation. Transfer
+    /// the prefix to the caller, leaving the new state as the undo base.
+    /// Only the replay of this ordinary Wait needs rollback snapshots.
+    pub(super) fn commit_until_change(&mut self, limit: u32, schedule: &mut Vec<Action>) -> u32 {
+        schedule.append(&mut self.action_log);
+        self.wait_undo_stack.clear();
         let (elapsed, gross, net) = self.advance_time(limit, true, false);
-        self.action_log.push(Action::Wait(elapsed));
+        schedule.push(Action::Wait(elapsed));
         self.balance.update_income(gross, net);
         elapsed
     }
 
-    fn advance_time(&mut self, months: u32, until_event: bool, debug: bool) -> (u32, f64, f64) {
+    fn wait(&mut self, months: u32, debug: bool) {
         let credits_before = self.balance.credits();
         let mut wait_undo = WaitUndoRecord {
             credits_delta: 0.0,
@@ -557,6 +559,12 @@ impl State {
                 .push((planet.name_hash(), planet.snapshot_wait_state()));
         }
 
+        self.advance_time(months, false, debug);
+        wait_undo.credits_delta = self.balance.credits() - credits_before;
+        self.wait_undo_stack.push(wait_undo);
+    }
+
+    fn advance_time(&mut self, months: u32, until_event: bool, debug: bool) -> (u32, f64, f64) {
         // Advance all colonies month-major so commodity market shares
         // (pooled across colonies) are correct at every monthly
         // boundary, and accrue system-level net income. Months where
@@ -585,8 +593,6 @@ impl State {
             }
         }
 
-        wait_undo.credits_delta = self.balance.credits() - credits_before;
-        self.wait_undo_stack.push(wait_undo);
         (elapsed, last_gross, last_net)
     }
 

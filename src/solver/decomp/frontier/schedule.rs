@@ -92,14 +92,15 @@ pub(super) fn record(eval: &mut Evaluation, state: &State, month: i32) {
         defense += e.ground_defense;
     }
     let divisor = count.max(1) as f64;
+    let len = eval.actions.len() + state.action_log().len();
     eval.observe(Outcome {
         income: state.balance().net_income(),
         stability: stability as f64 / divisor,
         defense: defense / divisor,
         month,
         // A different grouping of waits is still the same player effort.
-        moves: state.action_log().len() - eval.waits,
-        len: state.action_log().len(),
+        moves: len - eval.waits,
+        len,
     });
 }
 
@@ -238,10 +239,10 @@ impl Scheduler<'_> {
                 let months = ((next_cost - state.balance().credits()) / income).ceil() as u32;
                 limit = limit.min(months.max(1));
             }
-            month += state.wait_until_change(limit) as i32;
+            month += state.commit_until_change(limit, &mut eval.actions) as i32;
             eval.waits += 1;
         }
-        eval.actions = std::mem::take(state.action_log_mut());
+        eval.actions.append(state.action_log_mut());
         eval
     }
 
