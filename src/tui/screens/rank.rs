@@ -96,7 +96,7 @@ pub fn draw_scorer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let text = [
         ("quick", "slow-ish real search; best ordering signal"),
         ("template", "instant rough lower-bound portfolio"),
-        ("bound", "about 1s/system credit-relaxed ceiling"),
+        ("bound", "about 1s/system credit-relaxed estimate"),
     ]
     .into_iter()
     .map(|(name, desc)| {

@@ -119,12 +119,9 @@ struct Cli {
     #[arg(long = "rank-system")]
     rank_systems: Vec<String>,
 
-    /// Which `--rank` scorer to use: `bound` (default) = per-planet decomposed
-    /// credit-relaxed near-certain upper bound, the Tier-0 "potential" ceiling
-    /// (`solve_pareto_bound`); `quick` = budgeted real search
-    /// (`solve_pareto_quick`, Tier 1); `template` = instant template portfolio,
-    /// in practice a Tier-0 lower bound (`solve_pareto_template`). See
-    /// workspace/QUICK_RANKING_DESIGN.md.
+    /// Rank with a credit-relaxed estimate (`bound`, the default), a
+    /// budgeted search (`quick`), or fixed portfolios (`template`).
+    /// Use `--solve` for a full search on the shortlisted systems.
     #[arg(long = "rank-scorer", value_enum, default_value_t = RankScorer::Bound)]
     rank_scorer: RankScorer,
 

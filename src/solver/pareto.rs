@@ -198,14 +198,9 @@ pub(crate) fn solve_samples(
 /// plus 2 defense points instead of 11), a reduced-effort anchor solve, and
 /// mini-anchor repair solves warm-started along each chain, with a hidden
 /// one-step feasibility bridge when a sparse jump fails (see `measure` below).
-/// Deterministic, and shares the frontier/AUC/score code with the full sweep so
-/// the two can't drift. Every search budget is a strict reduction of the full
-/// sweep's, so each *point's* income is a lower bound on what the full search
-/// would find there. The *score* is in practice below the full-sweep score too
-/// (quality-reference ratios 0.84-0.98 upgrades-on, 0.78-0.99 upgrades-off),
-/// but not provably: the trapezoid AUC over the sparse grid can overestimate
-/// the area the full grid would measure between shared floors. See
-/// `workspace/QUICK_RANKING_DESIGN.md`.
+/// The ranker and the shared Pareto search use the same scoring rule but
+/// explore different plans. Neither search is guaranteed to recover the
+/// other's best point, and the sparse grid can miss bends in the frontier.
 pub fn solve_pareto_quick(
     system: &System,
     balance: &Balance,
@@ -396,11 +391,8 @@ pub fn solve_pareto_quick_with_settings(
 /// winning template forward as a warm seed. One forced simulation per template,
 /// so it paints a rough ranking in milliseconds (the UI shows this immediately
 /// and refines to Tier 1 in the background). Shares the frontier/AUC/score code
-/// with the full sweep so its scores stay comparable. Because it never climbs,
-/// each point's income is in practice a lower bound on the corresponding
-/// `solve_pareto_quick` point — refinement only moves scores up. (Not provable:
-/// after the first floor the two modes' warm chains diverge, so later floors do
-/// not climb from identical seed sets.) See `workspace/QUICK_RANKING_DESIGN.md`.
+/// with the full sweep. Warm seeds diverge between methods, so template
+/// incomes can occasionally exceed the corresponding quick result.
 pub fn solve_pareto_template(
     system: &System,
     balance: &Balance,
@@ -518,9 +510,8 @@ pub fn solve_pareto_template_with_settings(
 /// under-allocate, and chunked core/SP moves coarsen the split further. Also,
 /// the one-shot allocation is fixed at floor 0, so a joint optimum that
 /// reallocates scarce units specifically for a tight floor could in principle
-/// exceed this per-floor bound. Treat it as a near-certain ceiling gated
-/// empirically (rank-agreement tau and bound/full ratio checks), not a hard
-/// pruning proof.
+/// exceed this estimate. Use the score for shortlisting systems. Pruning
+/// the shared search with this score could discard a better solution.
 pub fn solve_pareto_bound(
     system: &System,
     balance: &Balance,

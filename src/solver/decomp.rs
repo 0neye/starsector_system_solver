@@ -105,24 +105,13 @@ const MAX_PLAN_MONTHS: i32 = 1_200;
 /// Guard against a plan that keeps acting/waiting without ever satisfying the
 /// goal (e.g. income asymptotes below the target).
 const MAX_SIM_ITERS: u32 = 5_000;
-/// Deterministic per-seed cap on plans evaluated by one hill-climb. This — not a
-/// wall-clock deadline — is what stops a climb, so the result is identical on
-/// every machine regardless of speed or load (the cause of the old maximize
-/// nondeterminism was the wall clock interrupting a climb mid-pass; see
-/// `workspace/OPTIMAL_SOLVER_BOUND.md`). Sized far above the ~20k a real climb needs to
-/// converge, so it only bites for pathological inputs, and then deterministically.
+/// The per-seed node cap usually leaves room for a climb to converge.
+/// A wall-clock cutoff or cancellation can stop the climb earlier.
 const MAX_NODES_PER_SEED: u32 = 200_000;
 const TOP_SEED_CLIMBS: usize = 8;
 
-/// Search-effort profile: how many ranked seeds get climbed and how many plans
-/// one climb may evaluate. Budgets are node counts, never wall-clock, so every
-/// profile is deterministic. `FULL` reproduces the production search exactly;
-/// the `QUICK_*` profiles trade quality for speed in the ranking mode and are
-/// a strict *reduction* of `FULL` (same seed generation and queue order, lower
-/// caps), so for one solve with the same seeds, a reduced profile's result is a
-/// lower bound on `FULL`'s. (Across a chained sweep the warm seeds diverge, so
-/// sweep-level scores are only empirically ordered.) See
-/// `workspace/QUICK_RANKING_DESIGN.md`.
+/// Node budgets for single-objective searches. The full Pareto search
+/// shares its population across floors and uses separate stopping rules.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SearchProfile {
     pub top_seed_climbs: usize,

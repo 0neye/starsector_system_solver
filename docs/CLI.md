@@ -87,7 +87,7 @@ valid colony plan.
 - `--parallel-builds`: allow multiple industries or structures to build at once
   on the same colony. By default, vanilla one-at-a-time colony queueing is
   enforced.
-- `--time-limit <TIME_LIMIT>`: hard wall-clock solver budget in milliseconds.
+- `--time-limit <TIME_LIMIT>`: wall-clock search budget in milliseconds.
   Default: `25000`.
 
 The default `--solve` search shares one budget across the whole system. It
@@ -123,7 +123,7 @@ not final colony values; use `--solve --system <NAME>` on finalists.
 
 Scorers:
 
-- `bound`: credit-relaxed per-planet potential ceiling and the default ranking scorer.
+- `bound`: credit-relaxed estimate of system potential and the default ranking scorer.
 - `quick`: budgeted real search.
 - `template`: instant template portfolio, typically a rough lower bound.
 

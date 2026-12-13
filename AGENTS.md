@@ -73,20 +73,19 @@ cargo run --release -- --db workspace/system_benchmark.db --rank
 cargo run --release -- --rank --rank-system askonia --rank-system corvus  # filter
 cargo run --release -- --rank --rank-csv > workspace/rank.csv  # machine-readable
 python workspace/rank_validation.py workspace/final_sweep.csv workspace/rank.csv   # rank-agreement gate vs full sweep
-# --rank-scorer picks the scorer (default `bound` = Tier-0 credit-relaxed upper bound):
-#   bound    = floor-aware per-planet credit-relaxed upper bound
+# --rank-scorer picks the scorer (default `bound` = credit-relaxed estimate):
+#   bound    = floor-aware per-planet credit-relaxed estimate
 #              (solve_pareto_bound): floor-0 one-shot rationing, per-floor
 #              menus, integer average-floor DP, and flat-left AUC, then a
 #              pooled market-share correction: the ranking score is deflated
 #              by (greedy-subset pooled / additive)^(2/3) of the floor-0
 #              portfolio, interpolating between the additive ceiling and the
-#              fixed-portfolio pooled floor. Near-certain ceiling, not
-#              certified: rationing is exact only under concavity, fixed at
-#              floor 0, and the pooled correction is a validated heuristic
-#              (benchmark ratios 1.04-1.20, tau 1.0). Validate: bound/full
-#              should be >= 1; frontier incomes stay additive ceilings.
+#              fixed-portfolio pooled floor. Floor-0 rationing and the pooled
+#              correction are heuristic. Validate rank agreement and flag
+#              bound/full ratios below 1. The estimate cannot safely prune
+#              a full search that can reallocate upgrades at each floor.
 #   quick    = Tier-1 budgeted real search (solve_pareto_quick).
-#   template = instant template portfolio, no search, in practice a lower bound
+#   template = instant template portfolio, no search
 #              (solve_pareto_template, ~ms/system, rougher ordering).
 cargo run --release -- --rank --rank-scorer quick
 cargo run --release -- --rank --rank-scorer template
@@ -121,9 +120,11 @@ for each sampled stability and defense target. The projection stage
 refines pairs of colonies and uses a multiple-choice knapsack to reallocate
 cores and story points. Marginal income and rounded defense guide that step.
 The scheduler (`frontier/schedule.rs`) tests build orders against one shared
-balance. Each observed prefix competes for every target it meets. Only
-actual schedules can win. Replaying a winner must reproduce the reported
-income, safety metrics and elapsed months.
+balance. Each observed prefix competes for every target it meets. When
+credits or time constrain the layout, it also exchanges queues between
+colonies and refines spending on active sites. Only actual schedules can
+win. Replaying a winner must reproduce the reported income, safety metrics
+and elapsed months.
 
 Single-objective search (`solver/decomp.rs`) separates `SystemPlan` choices
 from scheduling. It climbs or evolves plans and simulates their actions
