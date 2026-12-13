@@ -54,9 +54,8 @@ pub enum FacilityUpgradePlacement {
 pub enum PlanSearch {
     /// Deterministic best-improvement climbs over ranked seed plans.
     Climb,
-    /// Search the full Pareto frontier together, or evolve and polish a
-    /// population of plans for a single maximize objective. Reach goals
-    /// and reduced ranking profiles always use the deterministic climb.
+    /// Evolve colony layouts and build queues, either for the whole
+    /// Pareto frontier or for a single goal. Ranking has its own profiles.
     #[default]
     Evolutionary,
 }
@@ -73,7 +72,7 @@ pub struct SolverSettings {
     /// same colony at the same time. Vanilla Starsector queues them one at a
     /// time per colony.
     pub allow_parallel_builds: bool,
-    /// Plan search for full Pareto and maximize solves.
+    /// Plan search for Pareto, maximize and reach solves.
     pub plan_search: PlanSearch,
 }
 
@@ -89,16 +88,14 @@ impl Default for SolverSettings {
 }
 
 impl SolverSettings {
-    /// Settings that preserve the pre-`SolverSettings` library behavior:
-    /// builds were never queue-constrained (`allow_parallel_builds: true`).
+    /// The original library entry points allow parallel construction.
     /// Used by the backward-compatible `bool include_industry_upgrades`
     /// wrappers so each call site doesn't repeat the literal.
     pub fn legacy(include_industry_upgrades: bool) -> Self {
         Self {
             include_industry_upgrades,
-            facility_upgrade_placement: FacilityUpgradePlacement::default(),
             allow_parallel_builds: true,
-            plan_search: PlanSearch::Climb,
+            ..Self::default()
         }
     }
 

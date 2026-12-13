@@ -1,0 +1,398 @@
+//! Optimize one objective on the shared construction timeline.
+
+use super::super::Objective;
+use super::*;
+use crate::solver::{AStarSearchResult, Metric};
+
+// Keep a few near misses alongside the feasible leaders. A lucrative
+// colony that's one stability point short is a useful crossover parent.
+type Rank = (f64, f64, i32, i32);
+const ROLES: usize = 3;
+const PARENTS: usize = 14;
+const TRIALS: usize = 48;
+
+#[derive(Clone, Copy)]
+struct Target {
+    income: f64,
+    defense: f64,
+    stability: f64,
+    metric: Option<Metric>,
+}
+
+impl Target {
+    fn new(objective: &Objective) -> Self {
+        let goal = objective.floors();
+        Self {
+            income: goal.min_net_income,
+            defense: goal.min_ground_defense.unwrap_or(0.0),
+            stability: goal.min_stability.unwrap_or(0) as f64,
+            metric: objective.metric(),
+        }
+    }
+
+    fn value(self, o: Outcome) -> f64 {
+        match self.metric {
+            Some(Metric::Income) => o.income,
+            Some(Metric::Defense) => o.defense,
+            Some(Metric::Stability) => o.stability,
+            None => 0.,
+        }
+    }
+
+    fn meets(self, o: Outcome) -> bool {
+        o.income >= self.income && o.stability >= self.stability && o.defense >= self.defense
+    }
+
+    fn ranks(self, o: Outcome) -> [Rank; ROLES] {
+        let earnings = o.income / 100_000.;
+        let shortfall = (self.income - o.income).max(0.) / 100_000.;
+        let safety =
+            (self.stability - o.stability).max(0.) / 3. + (self.defense - o.defense).max(0.) / 500.;
+        let benefit = match self.metric {
+            Some(Metric::Income) | None => earnings,
+            Some(Metric::Stability) => o.stability / 3.,
+            Some(Metric::Defense) => o.defense / 500.,
+        };
+        let gap = shortfall + safety;
+        let effort = -(o.moves as i32);
+        [
+            (-gap, self.value(o), -o.month, effort),
+            (benefit - gap, earnings, -o.month, effort),
+            (earnings - safety * 2., benefit, -o.month, effort),
+        ]
+    }
+}
+
+struct Trial {
+    ranks: [Rank; ROLES],
+    best: Option<Outcome>,
+    actions: Vec<Action>,
+}
+
+impl Trial {
+    fn run(scheduler: &Scheduler, initial: State, plan: &[Colony], target: Target) -> Self {
+        let mut ranks = [(f64::NEG_INFINITY, f64::NEG_INFINITY, i32::MIN, i32::MIN); ROLES];
+        let mut best = None;
+        let actions = scheduler.simulate(initial, plan, |o| {
+            let scores = target.ranks(o);
+            if target.meets(o) && scores[0] > ranks[0] {
+                best = Some(o);
+            }
+            for (rank, score) in ranks.iter_mut().zip(scores) {
+                if score > *rank {
+                    *rank = score;
+                }
+            }
+        });
+        Self {
+            ranks,
+            best,
+            actions,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Population {
+    leaders: [Vec<(Rank, Plan)>; ROLES],
+}
+
+impl Population {
+    fn insert(&mut self, plan: &Plan, ranks: [Rank; ROLES]) {
+        for (pool, rank) in self.leaders.iter_mut().zip(ranks) {
+            let idx = pool.partition_point(|(other, _)| *other > rank);
+            if idx < PARENTS && !pool.get(idx).is_some_and(|(other, _)| *other == rank) {
+                pool.insert(idx, (rank, plan.clone()));
+                pool.truncate(PARENTS);
+            }
+        }
+    }
+
+    fn parent(&self, rng: &mut Rng) -> &Plan {
+        let pool = &self.leaders[rng.below(ROLES + 1).saturating_sub(1)];
+        &pool[rng.below(pool.len()).min(rng.below(pool.len()))].1
+    }
+
+    fn proposals(
+        &self,
+        rng: &mut Rng,
+        sites: &[Site],
+        balance: &Balance,
+        settings: SolverSettings,
+    ) -> Vec<Plan> {
+        let mut next = Vec::with_capacity(TRIALS);
+        for _ in 0..TRIALS {
+            let mut plan = self.parent(rng).clone();
+            if plan.len() > 1 && rng.below(4) == 0 {
+                let other = self.parent(rng);
+                for (c, &alt) in plan.iter_mut().zip(other) {
+                    if rng.flip() {
+                        *c = alt;
+                    }
+                }
+            }
+            for _ in 0..=rng.below(3) {
+                if rng.flip() {
+                    let active = plan.iter().filter(|c| c.active).count();
+                    if active > 0 {
+                        let (k, _) = plan
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, c)| c.active)
+                            .nth(rng.below(active))
+                            .unwrap();
+                        mutate(&mut plan[k..=k], &sites[k..=k], rng, true);
+                        continue;
+                    }
+                }
+                mutate(&mut plan, sites, rng, true);
+            }
+            allocate(&mut plan, sites, balance, settings, rng);
+            next.push(plan);
+        }
+        next
+    }
+}
+
+struct Winner {
+    outcome: Outcome,
+    plan: Plan,
+    actions: Vec<Action>,
+}
+
+struct Search<'a> {
+    initial: &'a State,
+    scheduler: Scheduler<'a>,
+    target: Target,
+    winner: Option<Winner>,
+    nodes: u32,
+    parents: Population,
+}
+
+impl Search<'_> {
+    fn run(&mut self, plans: Vec<Plan>) -> bool {
+        let scheduler = &self.scheduler;
+        let target = self.target;
+        let trials = scheduler.evaluate(plans, self.initial, |st, plan| {
+            Trial::run(scheduler, st, plan, target)
+        });
+        self.nodes += trials.len() as u32;
+        let mut improved = false;
+        for (plan, trial) in trials {
+            self.parents.insert(&plan, trial.ranks);
+            let Some(outcome) = trial.best else { continue };
+            if self
+                .winner
+                .as_ref()
+                .map_or(true, |w| trial.ranks[0] > target.ranks(w.outcome)[0])
+            {
+                self.winner = Some(Winner {
+                    outcome,
+                    plan,
+                    actions: trial.actions,
+                });
+                improved = true;
+            }
+        }
+        improved
+    }
+
+    // Once the solution is feasible, search the deadline just before
+    // it. This gives a gradient even when *all* parents currently win
+    // at the same month. Rescore them as the deadline moves forward.
+    fn tighten(&mut self) -> bool {
+        let Some(winner) = &self.winner else {
+            return false;
+        };
+        let earliest = match self.target.metric {
+            None => true,
+            Some(Metric::Stability) => winner.outcome.stability == 10.,
+            _ => false,
+        };
+        if !earliest || self.scheduler.horizon < winner.outcome.month {
+            return false;
+        }
+        self.scheduler.horizon = winner.outcome.month - 1;
+        if self.scheduler.horizon >= 0 {
+            let mut plans = vec![winner.plan.clone()];
+            for (_, plan) in std::mem::take(&mut self.parents)
+                .leaders
+                .into_iter()
+                .flatten()
+            {
+                if !plans.contains(&plan) {
+                    plans.push(plan);
+                }
+            }
+            self.run(plans);
+        }
+        true
+    }
+
+    fn evolve(&mut self, sites: &[Site], rng: &mut Rng) {
+        let mut seen = FxHashSet::default();
+        let mut stall = 0;
+        for round in 0..500 {
+            if self.scheduler.stopped() {
+                break;
+            }
+            if self.tighten() {
+                stall = 0;
+                seen.clear();
+            }
+            if self.scheduler.horizon < 0 || self.parents.leaders[0].is_empty() || stall >= 85 {
+                break;
+            }
+            self.scheduler.reserve_funds = round % 3 == 1;
+            let mut trials =
+                self.parents
+                    .proposals(rng, sites, self.initial.balance(), self.scheduler.settings);
+            trials.retain(|p| seen.insert((self.scheduler.reserve_funds, p.clone())));
+            let prev = self.parents.leaders[0][0].0;
+            if self.run(trials) || self.parents.leaders[0][0].0 > prev {
+                stall = 0;
+            } else {
+                stall += 1;
+            }
+        }
+    }
+}
+
+fn specialists(
+    sites: &[Site],
+    balance: &Balance,
+    settings: SolverSettings,
+    rng: &mut Rng,
+) -> Vec<Plan> {
+    let mut seeds = Vec::new();
+    for i in 0..sites.len() {
+        for mode in 0..4 {
+            let mut plan = Vec::new();
+            for (k, site) in sites.iter().enumerate() {
+                if k != i && !site.mandatory && (k > i || mode % 2 == 0) {
+                    plan.push(Colony::default());
+                    continue;
+                }
+                let mut c = site.seed(Seed::Rush(mode > 1));
+                if mode <= 1 {
+                    c.build |= bit(F::MilitaryBase) | bit(F::HighCommand);
+                    c.improve = bit(F::GroundDefenses);
+                    c.cores = bit(F::GroundDefenses);
+                } else {
+                    c.defend = false;
+                    c.promote(F::GroundDefenses);
+                }
+                c.rush = true;
+                plan.push(c);
+            }
+            allocate(&mut plan, sites, balance, settings, rng);
+            seeds.push(plan);
+        }
+    }
+    seeds
+}
+
+pub(in crate::solver::decomp) fn search(
+    state: &State,
+    objective: &Objective,
+    time_limit: u32,
+    settings: SolverSettings,
+) -> Option<AStarSearchResult> {
+    let start = Instant::now();
+    let deadline = Duration::from_millis(time_limit as u64);
+    let horizon = objective.horizon_months();
+    if horizon < 0 || should_stop(start, deadline) {
+        return None;
+    }
+    progress::emit(SolverPhase::Seeding);
+    let balance = state.balance();
+    let mut initial = State::new(balance.clone(), state.system().clone());
+    initial.refresh_income();
+    let target = Target::new(objective);
+    let initial_outcome = snapshot(&initial, 0, 0, 0);
+    let winner = target.meets(initial_outcome).then(|| Winner {
+        outcome: initial_outcome,
+        plan: Vec::new(),
+        actions: Vec::new(),
+    });
+    let can_develop = balance.credits() >= super::super::COLONIZE_COST
+        || state.system().planets().values().any(Planet::has_colony);
+    let mut sites = if can_develop && (winner.is_none() || target.metric.is_some()) {
+        ordered_sites(state.system(), balance, start, deadline)
+    } else {
+        Vec::new()
+    };
+    let hashes: Vec<_> = sites.iter().map(|s| s.hash).collect();
+    let mut search = Search {
+        initial: &initial,
+        scheduler: Scheduler {
+            hashes: &hashes,
+            reserve_funds: false,
+            horizon,
+            settings,
+            start,
+            deadline,
+        },
+        target,
+        winner,
+        nodes: 0,
+        parents: Population::default(),
+    };
+    if !sites.is_empty() {
+        let mut rng = Rng::new(0x5EED_C0DE_1234_9ABC);
+        let mut templates = Archive::default();
+        let mut seeds = search
+            .scheduler
+            .seeds(&mut sites, balance, &mut templates, &mut rng);
+        let mut random = Rng::new(0xF17E_57A7);
+        seeds.extend(specialists(&sites, balance, settings, &mut random));
+        progress::emit(SolverPhase::ScoringSeeds);
+        search.run(seeds);
+        progress::emit(SolverPhase::Evolving);
+        if !search.scheduler.stopped()
+            && horizon >= 20
+            && (target.metric == Some(Metric::Income) || search.winner.is_none())
+        {
+            projection::improve(
+                &mut sites,
+                &mut templates,
+                balance,
+                settings,
+                &mut rng,
+                start,
+                deadline,
+            );
+            let mut layouts = Vec::new();
+            for e in templates.elites.iter().flatten() {
+                if !layouts.contains(&e.plan) {
+                    layouts.push(e.plan.clone());
+                }
+            }
+            search.run(layouts);
+            if !search.scheduler.stopped() {
+                let more = projection::regroup(
+                    &templates,
+                    &mut sites,
+                    balance,
+                    start,
+                    deadline.mul_f64(0.60),
+                );
+                search.run(more);
+            }
+        }
+        progress::emit(SolverPhase::Polishing);
+        search.evolve(&sites, &mut random);
+    }
+    let winner = search.winner?;
+    let cutoff_occurred = search.scheduler.stopped();
+    progress::emit(SolverPhase::Replaying);
+    let mut actions = state.action_log().clone();
+    actions.extend(winner.outcome.replay(&winner.actions, &initial, settings));
+    Some(AStarSearchResult {
+        solution: Some(actions),
+        cost: winner.outcome.month,
+        cutoff_occurred,
+        nodes_searched: search.nodes,
+        nodes_pruned_by_bound: 0,
+    })
+}

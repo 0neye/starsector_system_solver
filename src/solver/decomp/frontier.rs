@@ -7,6 +7,7 @@
 
 mod projection;
 mod schedule;
+pub(super) mod single;
 
 use self::projection::{Seed, Site};
 use self::schedule::{snapshot, Scheduler};

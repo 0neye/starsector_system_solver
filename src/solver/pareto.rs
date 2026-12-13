@@ -74,8 +74,7 @@ pub fn solve_pareto(
         balance,
         horizon,
         time_limit,
-        SolverSettings::legacy(include_industry_upgrades)
-            .with_plan_search(super::PlanSearch::Evolutionary),
+        SolverSettings::legacy(include_industry_upgrades),
     )
 }
 

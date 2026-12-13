@@ -3554,9 +3554,13 @@ pub fn decomp_search_with_settings(
     time_limit: u32,
     settings: SolverSettings,
 ) -> Option<AStarSearchResult> {
+    let objective = Objective::Reach(goal);
+    if settings.shared_frontier() {
+        return frontier::single::search(initial_state, &objective, time_limit, settings);
+    }
     decomp_search_objective(
         initial_state,
-        &Objective::Reach(goal),
+        &objective,
         time_limit,
         settings,
         &[],
@@ -3595,6 +3599,14 @@ pub fn decomp_search_maximize_with_settings(
     time_limit: u32,
     settings: SolverSettings,
 ) -> Option<AStarSearchResult> {
+    if settings.shared_frontier() {
+        let objective = Objective::Maximize {
+            metric,
+            floors,
+            horizon_months,
+        };
+        return frontier::single::search(initial_state, &objective, time_limit, settings);
+    }
     decomp_search_maximize_seeded(
         initial_state,
         metric,
