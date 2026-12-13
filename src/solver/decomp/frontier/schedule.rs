@@ -19,20 +19,20 @@ impl Task {
         let h = self.hash;
         if built.is_none() {
             if !state.system().planets()[&h].has_hazard_pay() {
-                state.apply_action_raw(&Action::SetHazardPay(h, true), false);
+                state.apply_unscored(&Action::SetHazardPay(h, true), false);
             }
             if c.free_port && !state.system().planets()[&h].is_free_port() {
-                state.apply_action_raw(&Action::SetFreePort(h, true), false);
+                state.apply_unscored(&Action::SetFreePort(h, true), false);
             }
             if c.cores & ADMIN != 0
                 && state.system().planets()[&h].admin() == AdminType::Base
                 && state.balance().alpha_cores() > 0
             {
-                state.apply_action_raw(&Action::UpgradeAdmin(h), false);
+                state.apply_unscored(&Action::UpgradeAdmin(h), false);
             }
         }
         if built.is_some_and(|f| (c.cores | c.improve) & bit(f) == 0) && c.items == 0 {
-            return;
+            return state.refresh_income();
         }
         let mut upgrades = Vec::new();
         let p = &state.system().planets()[&h];
@@ -69,9 +69,10 @@ impl Task {
                 _ => false,
             };
             if wanted {
-                state.apply_action_raw(&action, false);
+                state.apply_unscored(&action, false);
             }
         }
+        state.refresh_income();
     }
 }
 
@@ -164,7 +165,7 @@ impl Scheduler<'_> {
                         next_cost = next_cost.min(COLONIZE_COST + reserve);
                         continue;
                     }
-                    state.apply_action_raw(&Action::Colonize(h), false);
+                    state.apply_unscored(&Action::Colonize(h), false);
                     task.configure(&mut state, settings, None);
                     record(&mut eval, &state, month);
                 }
@@ -203,7 +204,7 @@ impl Scheduler<'_> {
                         break;
                     };
                     let f = task.pending.remove(k);
-                    state.apply_action_raw(&Action::AddFacility(h, f), false);
+                    state.apply_unscored(&Action::AddFacility(h, f), false);
                     task.configure(&mut state, settings, Some(f));
                     record(&mut eval, &state, month);
                     if !settings.allow_parallel_builds {
@@ -303,19 +304,17 @@ impl Scheduler<'_> {
         if self.stopped() || plans.is_empty() {
             return false;
         }
-        let work: Vec<_> = plans
-            .into_iter()
-            .map(|plan| (initial.clone(), plan))
-            .collect();
-        let results: Vec<_> = work
+        let results: Vec<_> = plans
             .into_par_iter()
-            .filter_map(|(st, plan)| {
+            .with_min_len(3)
+            .map_with(initial.clone(), |st, plan| {
                 if self.stopped() {
                     return None;
                 }
-                let eval = self.simulate(st, &plan);
+                let eval = self.simulate(st.clone(), &plan);
                 Some((plan, eval))
             })
+            .flatten_iter()
             .collect();
         stats::RUN_PLAN_CALLS.fetch_add(results.len() as u64, Relaxed);
         let mut updated = false;

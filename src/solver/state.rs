@@ -433,22 +433,20 @@ impl State {
     }
 
     pub fn apply_action_raw(&mut self, action: &Action, debug: bool) {
-        self.apply_action_inner(action, debug);
+        self.apply_unscored(action, debug);
+        self.refresh_income();
+    }
+
+    pub(super) fn refresh_income(&mut self) {
         let (gross_income, total_upkeep) = self.system.gross_income_and_upkeep();
         self.balance
             .update_income(gross_income, gross_income - total_upkeep);
     }
 
-    /// `apply_action_raw` without the balance-income refresh, for scoring
-    /// paths that read system-derived inputs directly and always undo (via
-    /// `undo_last_action_for_scoring`) before any income read. The apply/undo
-    /// pair restores the system, so the stale balance income becomes correct
-    /// again once the pair closes.
-    pub(crate) fn apply_action_raw_for_scoring(&mut self, action: &Action, debug: bool) {
-        self.apply_action_inner(action, debug);
-    }
-
-    fn apply_action_inner(&mut self, action: &Action, debug: bool) {
+    /// Apply same-month actions without recomputing pooled exports each
+    /// time. Refresh income or undo the batch before reading income or
+    /// advancing the clock.
+    pub(super) fn apply_unscored(&mut self, action: &Action, debug: bool) {
         self.action_log.push(action.clone());
         match action {
             Action::AddFacility(planet_hash, facility_type) => {
@@ -594,12 +592,10 @@ impl State {
 
     pub fn undo_last_action(&mut self, debug: bool) {
         self.undo_action_inner(debug);
-        let (gross_income, total_upkeep) = self.system.gross_income_and_upkeep();
-        self.balance
-            .update_income(gross_income, gross_income - total_upkeep);
+        self.refresh_income();
     }
 
-    /// See `apply_action_raw_for_scoring`.
+    /// See `apply_unscored`.
     pub(crate) fn undo_last_action_for_scoring(&mut self, debug: bool) {
         self.undo_action_inner(debug);
     }

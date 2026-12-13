@@ -1517,7 +1517,7 @@ fn factored_single_planet_lookahead_score(
     // Skip the balance-income refresh on this apply/undo pair: the factored
     // score reads `PlanetScoreInputs`/`SystemScoreInputs`, never balance
     // income, and the undo restores the system before anyone reads income.
-    state.apply_action_raw_for_scoring(action, false);
+    state.apply_unscored(action, false);
 
     let replacement = {
         let planet = state

@@ -369,8 +369,14 @@ fn allocate(
     let count = plan.len();
     let offset = rng.below(count);
     for fill in [false, true] {
-        for j in 0..plan.len() {
-            let i = (offset + j) % plan.len();
+        if fill
+            && sp < improvement_story_point_cost(0)
+            && cores == 0
+            && balance.colony_items().is_empty()
+        {
+            break;
+        }
+        for (j, i) in (offset..count).chain(0..offset).enumerate() {
             let c = &mut plan[i];
             if !c.active {
                 *c = Colony::default();
@@ -562,16 +568,16 @@ fn mutate(plan: &mut [Colony], sites: &[Site], rng: &mut Rng, schedule: bool) {
     c.first = c.first.map(|v| v.filter(|&f| c.has(f)));
 }
 
-fn offspring(
+fn offspring<const SCHEDULE: bool>(
     archive: &Archive,
     i: usize,
     sites: &[Site],
     balance: &Balance,
     settings: SolverSettings,
     rng: &mut Rng,
-    schedule: bool,
-) -> Plan {
-    let mut plan = archive.parent(i, rng).clone();
+    plan: &mut Plan,
+) {
+    plan.clone_from(archive.parent(i, rng));
     if plan.len() > 1 && rng.below(3) == 0 {
         let other = archive.parent(rng.below(N), rng);
         for (c, alt) in plan.iter_mut().zip(other) {
@@ -581,10 +587,9 @@ fn offspring(
         }
     }
     for _ in 0..1 + rng.below(3) {
-        mutate(&mut plan, sites, rng, schedule);
+        mutate(plan, sites, rng, SCHEDULE);
     }
-    allocate(&mut plan, sites, balance, settings, rng);
-    plan
+    allocate(plan, sites, balance, settings, rng);
 }
 
 pub(crate) fn search(
@@ -675,7 +680,7 @@ pub(crate) fn search(
                     .collect();
                 allocate(&mut plan, &sites, balance, settings, &mut rng);
                 if !matches!(mode, Seed::Rush(_)) {
-                    templates.screen(&mut sites, plan.clone());
+                    templates.screen(&mut sites, &plan);
                 }
                 seeds.push(plan);
             }
@@ -727,14 +732,15 @@ pub(crate) fn search(
             }
             let mut next = Vec::with_capacity(BATCH);
             for j in 0..2 * BATCH {
-                let p = offspring(
+                let mut p = Vec::new();
+                offspring::<true>(
                     &schedules,
                     (round + j) % N,
                     &sites,
                     balance,
                     settings,
                     &mut rng,
-                    true,
+                    &mut p,
                 );
                 if seen.insert(p.clone()) {
                     next.push(p);

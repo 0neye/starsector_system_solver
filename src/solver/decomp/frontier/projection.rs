@@ -199,17 +199,25 @@ impl Site {
                 }
                 let mut seed = vec![c];
                 allocate(&mut seed, slice, &budget, settings, &mut rng);
-                pool.screen(slice, seed);
+                pool.screen(slice, &seed);
             }
+            let mut candidate = Vec::new();
             for i in 0..5500 {
                 if should_stop(start, deadline) {
                     break;
                 }
-                let p = offspring(&pool, i % N, slice, &budget, settings, &mut rng, false);
-                if !p[0].active {
-                    continue;
+                offspring::<false>(
+                    &pool,
+                    i % N,
+                    slice,
+                    &budget,
+                    settings,
+                    &mut rng,
+                    &mut candidate,
+                );
+                if candidate[0].active {
+                    pool.screen(slice, &candidate);
                 }
-                pool.screen(slice, p);
             }
             for elite in &pool.elites {
                 if let Some(e) = elite.first() {
@@ -279,8 +287,8 @@ impl Site {
 }
 
 impl Archive {
-    pub(super) fn screen(&mut self, sites: &mut [Site], plan: Plan) -> bool {
-        let estimate = project(sites, &plan);
+    pub(super) fn screen(&mut self, sites: &mut [Site], plan: &[Colony]) -> bool {
+        let estimate = project(sites, plan);
         // Almost all trials trail the population. Keep them off the heap.
         if self.elites.iter().enumerate().any(|(i, pool)| {
             (pool.len() < WIDTH || estimate.income > pool[WIDTH - 1].eval.best[i].unwrap().income)
@@ -288,7 +296,7 @@ impl Archive {
         }) {
             let mut eval = Evaluation::default();
             eval.observe(estimate);
-            self.insert(plan, eval)
+            self.insert(plan.to_vec(), eval)
         } else {
             false
         }
@@ -424,7 +432,7 @@ fn refine(pool: &mut Archive, sites: &mut [Site], start: Instant, deadline: Dura
                 }
             }
         }
-        pool.screen(sites, plan);
+        pool.screen(sites, &plan);
     }
 }
 
@@ -461,14 +469,23 @@ pub(super) fn improve(
         .map(|(mut sites, mut local, mut rng)| {
             let mut stall = 0;
             let mut screened = 0;
+            let mut plan = Vec::new();
             for iter in 0..(40000 * n) {
                 if should_stop(start, projection_limit) || stall > 8000 * n {
                     break;
                 }
-                let plan = offspring(&local, iter % N, &sites, balance, settings, &mut rng, false);
+                offspring::<false>(
+                    &local,
+                    iter % N,
+                    &sites,
+                    balance,
+                    settings,
+                    &mut rng,
+                    &mut plan,
+                );
                 stall += 1;
                 screened += 1;
-                if local.screen(&mut sites, plan) {
+                if local.screen(&mut sites, &plan) {
                     stall = 0;
                 }
             }
@@ -658,7 +675,7 @@ pub(super) fn regroup(
     }
     let mut candidates = pool.clone();
     for plan in &plans {
-        candidates.screen(sites, plan.clone());
+        candidates.screen(sites, plan);
     }
     refine(&mut candidates, sites, start, deadline);
     for e in candidates.elites.iter().filter_map(|es| es.first()) {
