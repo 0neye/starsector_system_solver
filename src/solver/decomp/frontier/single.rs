@@ -482,19 +482,29 @@ impl Search<'_> {
                         };
                         consider(trade);
 
-                        // On a short timeline the port upgrade competes with
-                        // defenses. Start a producer instead and improve the
-                        // existing spaceport to finance the remaining queue.
-                        if self.scheduler.horizon < LONG_HORIZON {
-                            trade.improve = bit(F::Spaceport) | bit(F::Commerce);
-                            trade.build &=
-                                !(bit(F::Megaport) | bit(F::Waystation) | bit(F::PatrolHQ));
+                        // On a short timeline the port and the final station
+                        // tier compete for the same queue. Try paying for
+                        // either one by bringing a producer online first.
+                        if self.scheduler.horizon >= LONG_HORIZON {
+                            continue;
+                        }
+                        trade.improve = bit(F::Spaceport) | bit(F::Commerce);
+                        trade.build &= !bit(F::Waystation);
+                        if self.target.defense > 0. {
+                            trade.set_tier(&GROUND, GROUND.len());
+                        }
+                        for first in [a, b, d] {
+                            trade.first = [Some(first), None, None];
+                            consider(Colony {
+                                build: trade.build & !(bit(F::Megaport) | bit(F::PatrolHQ)),
+                                ..trade
+                            });
                             if self.target.defense > 0. {
-                                trade.set_tier(&GROUND, GROUND.len());
-                            }
-                            for first in [a, b, d] {
-                                trade.first = [Some(first), None, None];
-                                consider(trade);
+                                consider(Colony {
+                                    build: trade.build & !bit(F::StarFortress),
+                                    cores: ADMIN | bit(F::Commerce) | bit(F::GroundDefenses),
+                                    ..trade
+                                });
                             }
                         }
                     }
