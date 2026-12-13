@@ -157,7 +157,11 @@ impl Scheduler<'_> {
             'tasks: for task in &mut tasks {
                 let h = task.hash;
                 if !state.system().planets()[&h].has_colony() {
+                    // The earliest new project takes two months. The
+                    // spend-now policy can then use the buffer to settle
+                    // one last colony even if it cannot build anything.
                     let reserve = if !task.plan.rush
+                        && (self.reserve_funds || horizon - month >= 2)
                         && state.system().planets().values().any(Planet::has_colony)
                     {
                         300_000.0

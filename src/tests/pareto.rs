@@ -131,6 +131,37 @@ fn frontier_respects_short_horizon_and_no_facility_upgrades() {
 }
 
 #[test]
+fn final_colony_can_spend_the_construction_reserve() {
+    let mut system = single_planet_system(
+        PlanetBuilder::new("Farm")
+            .prop("accessibility percent", 45.)
+            .prop("habitable", 1.)
+            .deposit("farmland", 2.)
+            .deposit("organics", 2.)
+            .build(),
+    );
+    system.add_planet(
+        PlanetBuilder::new("Mine")
+            .hazard(175.)
+            .prop("accessibility percent", 85.)
+            .prop("no atmosphere", 1.)
+            .deposit("ores", 2.)
+            .deposit("rare ores", 1.)
+            .deposit("volatiles", 1.)
+            .build(),
+    );
+    let start = State::new(Balance::new(320_000., 0, 0), system);
+    let settings = SolverSettings::default();
+    let points = search(&start, settings, 4);
+    let peak = points.iter().find(|p| p.floor == 0.).unwrap();
+    check_replay(&start, settings, 4, peak);
+    // Exhaustive search with monthly waits: mine first, then use the
+    // proceeds to settle the other planet in the final month.
+    assert!((peak.income - 29_264.315_974_757_308).abs() < 1e-6);
+    assert_eq!(peak.months, 4);
+}
+
+#[test]
 fn existing_colony_can_fund_builds_from_an_empty_balance() {
     let mut planet = PlanetBuilder::new("Home")
         .deposit("ores", 3.0)
