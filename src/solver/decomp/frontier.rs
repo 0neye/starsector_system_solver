@@ -59,6 +59,13 @@ struct Outcome {
     len: usize,
 }
 
+fn legal(state: &State, action: &Action, settings: SolverSettings) -> bool {
+    super::queue_allows_action(state, action, settings)
+        && state
+            .get_possible_actions(settings.exclude_upgrades())
+            .contains(action)
+}
+
 impl Outcome {
     fn replay(self, log: &[Action], initial: &State, settings: SolverSettings) -> Vec<Action> {
         // Only return the winning prefix, including a partial wait
@@ -76,11 +83,8 @@ impl Outcome {
             if let Action::Wait(n) = action {
                 month += *n as i32;
             } else {
-                assert!(super::queue_allows_action(&replay, action, settings));
                 assert!(
-                    replay
-                        .get_possible_actions(settings.exclude_upgrades())
-                        .contains(action),
+                    legal(&replay, action, settings),
                     "Illegal action at month {month}: {action:?}"
                 );
             }

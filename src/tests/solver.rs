@@ -953,6 +953,20 @@ fn single_objective_search_respects_the_first_funded_defense_completion() {
         assert_eq!(best.achieved_defense, 62.5);
         assert_eq!(best.achieved_stability, 5.);
         assert_eq!(best.months, sum_wait_months(&best.actions));
+        for plan in [&reach, &best] {
+            let purchases: Vec<_> = plan
+                .actions
+                .iter()
+                .filter(|a| !matches!(a, Action::Wait(_)))
+                .collect();
+            assert!(matches!(
+                purchases.as_slice(),
+                [
+                    Action::Colonize(_),
+                    Action::AddFacility(_, FacilityType::GroundDefenses)
+                ]
+            ));
+        }
     }
 }
 

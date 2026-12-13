@@ -161,6 +161,60 @@ struct Winner {
     actions: Vec<Action>,
 }
 
+impl Winner {
+    // A goal can be reached while other queues are still building. Remove
+    // purchases and upgrades backwards, so a dependent action disappears
+    // before its prerequisite. Keep only improvements on a legal replay.
+    fn trim(&mut self, initial: &State, scheduler: &Scheduler, target: Target) {
+        for skip in (0..self.outcome.len).rev() {
+            if scheduler.stopped() {
+                break;
+            }
+            if skip >= self.outcome.len || matches!(self.actions[skip], Action::Wait(_)) {
+                continue;
+            }
+            let mut state = initial.clone();
+            let mut log = Vec::new();
+            let (mut month, mut waits) = (0, 0);
+            let mut best = self.outcome;
+            let mut consider = |o| {
+                if target.meets(o) && target.ranks(o)[0] > target.ranks(best)[0] {
+                    best = o;
+                }
+            };
+            for (i, action) in self.actions[..self.outcome.len].iter().enumerate() {
+                if let Action::Wait(n) = action {
+                    let mut remaining = *n;
+                    while remaining > 0 {
+                        let elapsed = state.commit_until_change(remaining, &mut log);
+                        remaining -= elapsed;
+                        month += elapsed as i32;
+                        waits += 1;
+                        if i > skip {
+                            consider(snapshot(&state, month, log.len(), waits));
+                        }
+                    }
+                } else {
+                    if i > skip && !legal(&state, action, scheduler.settings) {
+                        break;
+                    }
+                    if i != skip {
+                        state.apply_action_raw(action, false);
+                    }
+                    if i >= skip {
+                        consider(snapshot(&state, month, log.len(), waits));
+                    }
+                }
+            }
+            if target.ranks(best)[0] > target.ranks(self.outcome)[0] {
+                log.append(state.action_log_mut());
+                self.actions = log;
+                self.outcome = best;
+            }
+        }
+    }
+}
+
 struct Search<'a> {
     initial: &'a State,
     scheduler: Scheduler<'a>,
@@ -489,7 +543,8 @@ pub(in crate::solver::decomp) fn search(
         search.evolve(&sites, &mut random);
         search.polish();
     }
-    let winner = search.winner?;
+    let mut winner = search.winner?;
+    winner.trim(&initial, &search.scheduler, target);
     let cutoff_occurred = search.scheduler.stopped();
     progress::emit(SolverPhase::Replaying);
     let mut actions = state.action_log().clone();
