@@ -1,4 +1,6 @@
-# Starsector System Ranker
+# Starsector System Solver
+
+<img width="1477" height="701" alt="image" src="https://github.com/user-attachments/assets/4121f456-5918-4235-9779-853fa8bfcae1" />
 
 A colony-planning solver and ranker for [Starsector](https://fractalsoftworks.com/).
 Point it at your save and it will:
