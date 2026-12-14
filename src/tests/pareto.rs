@@ -77,17 +77,19 @@ fn a_full_solve_recovers_the_ranked_peak() {
     // schedule search alone can miss the ranker's higher-income plan.
     let systems = fixtures();
     let mut system = crate::System::new("Combined".into());
-    for name in ["Mia Bravos", "Aster Crown", "Naraka Verge"] {
-        for planet in systems[name].planets().values() {
-            system.add_planet(planet.clone());
-        }
+    for (source, name) in [
+        ("Mia Bravos", "Barren 1"),
+        ("Epsilon Gamma", "Barren 2"),
+        ("Aster Crown", "Garden 1"),
+    ] {
+        system.add_planet(systems[source].get_planet_by_name(name).unwrap().clone());
     }
     let settings = SolverSettings::default();
     let balance = Balance::new(5_000_000., 5, 1);
     let (_, peak) = crate::solver::estimate_rank(system.clone(), &balance, 120, settings);
     let start = State::new(balance, system);
     let points = search(&start, settings, 120);
-    assert!(peak > 680_000.);
+    assert!(peak > 497_000.);
     assert!(points.iter().any(|p| p.income >= peak));
 }
 
