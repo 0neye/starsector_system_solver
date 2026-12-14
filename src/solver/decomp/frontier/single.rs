@@ -476,35 +476,14 @@ impl Search<'_> {
             for (j, &a) in site.industries.iter().enumerate() {
                 for (k, &b) in site.industries[..j].iter().enumerate() {
                     for &d in &site.industries[..k] {
-                        let mut trade = Colony {
+                        let trade = Colony {
                             build: c.build | bit(a) | bit(b) | bit(d),
                             ..c
                         };
                         consider(trade);
-
-                        // On a short timeline the port and the final station
-                        // tier compete for the same queue. Try paying for
-                        // either one by bringing a producer online first.
-                        if self.scheduler.horizon >= LONG_HORIZON {
-                            continue;
-                        }
-                        trade.improve = bit(F::Spaceport) | bit(F::Commerce);
-                        trade.build &= !bit(F::Waystation);
-                        if self.target.defense > 0. {
-                            trade.set_tier(&GROUND, GROUND.len());
-                        }
-                        for first in [a, b, d] {
-                            trade.first = [Some(first), None, None];
-                            consider(Colony {
-                                build: trade.build & !(bit(F::Megaport) | bit(F::PatrolHQ)),
-                                ..trade
-                            });
-                            if self.target.defense > 0. {
-                                consider(Colony {
-                                    build: trade.build & !bit(F::StarFortress),
-                                    cores: ADMIN | bit(F::Commerce) | bit(F::GroundDefenses),
-                                    ..trade
-                                });
+                        if self.scheduler.horizon < LONG_HORIZON {
+                            for first in [a, b, d] {
+                                short_trade(trade, first, self.target.defense > 0., &mut consider);
                             }
                         }
                     }
@@ -584,7 +563,7 @@ impl Search<'_> {
         }
     }
 
-    fn polish(&mut self) {
+    fn polish(&mut self, sites: &[Site], short_income: bool) {
         let mut seen = FxHashSet::default();
         for _ in 0..4 {
             if self.scheduler.stopped() {
@@ -614,7 +593,25 @@ impl Search<'_> {
                     trials.push(trial);
                 }
             };
-            self.transfers(funded.as_ref().unwrap_or(parent), &mut propose);
+            let plan = funded.as_ref().unwrap_or(parent);
+            self.transfers(plan, &mut propose);
+            // On a short horizon, swapping a funded industry can free
+            // enough time for another build. Offer its compatible items too.
+            if short_income {
+                for (k, (&c, site)) in plan.iter().zip(sites).enumerate() {
+                    if !c.active {
+                        continue;
+                    }
+                    for &from in site.industries.iter().filter(|&&f| c.has(f)) {
+                        for &to in site.industries.iter().filter(|&&f| !c.has(f)) {
+                            let mut trial = plan.clone();
+                            trial[k].build ^= bit(from) | bit(to);
+                            trial[k].items |= site.item_mask();
+                            propose(trial);
+                        }
+                    }
+                }
+            }
             for plan in sources {
                 self.openings(plan, &mut propose);
             }
@@ -662,6 +659,71 @@ impl Search<'_> {
             }
         }
     }
+}
+
+// The port and final station tier compete for the same queue. Compare
+// ways to finance each from the first industry that comes online.
+fn short_trade(mut c: Colony, first: F, defend: bool, mut offer: impl FnMut(Colony)) {
+    use F::*;
+    c.first = [Some(first), None, None];
+    c.improve = bit(Spaceport) | bit(Commerce);
+    c.build &= !bit(Waystation);
+    if defend {
+        c.set_tier(&GROUND, GROUND.len());
+    }
+    let basic = c.build & !bit(Megaport);
+    offer(Colony {
+        build: basic & !bit(PatrolHQ),
+        ..c
+    });
+    if !defend {
+        return;
+    }
+    let mut port = Colony {
+        build: c.build & !bit(StarFortress),
+        cores: ADMIN | bit(Commerce) | bit(GroundDefenses),
+        ..c
+    };
+    offer(port);
+    if matches!(first, Commerce | MilitaryBase) {
+        return;
+    }
+
+    // If the floor only needs the first defensive tiers, leave enough
+    // room to finish Commerce and put a core in its first supplier.
+    offer(Colony {
+        build: c.build
+            & !(bit(PatrolHQ) | bit(BattleStation) | bit(StarFortress) | bit(HeavyBatteries)),
+        improve: bit(Population) | bit(Commerce),
+        cores: ADMIN | bit(first) | bit(Commerce),
+        ..c
+    });
+
+    // Improving Population helps offset the free port penalty. A shorter
+    // production queue can fit a patrol HQ for extra stability as well.
+    let mut free = Colony {
+        free_port: true,
+        build: basic,
+        improve: bit(Population) | bit(Commerce),
+        cores: ADMIN | bit(Population) | bit(Commerce),
+        ..c
+    };
+    if industry_mask(c).count_ones() > 3 {
+        free.build &= !bit(PatrolHQ);
+    }
+    offer(free);
+    free.first = [Some(first), Some(GroundDefenses), Some(HeavyBatteries)];
+    offer(free);
+
+    // A waystation saves time over a megaport. If cash is tight, boosting
+    // the first producer can pay for Commerce sooner.
+    port.build = (port.build & !bit(Megaport)) | bit(Waystation);
+    port.first = [Some(first), Some(Waystation), Some(OrbitalStation)];
+    offer(port);
+    port.cores = ADMIN | bit(first) | bit(GroundDefenses);
+    port.improve = bit(Spaceport) | bit(first);
+    port.first[2] = Some(Commerce);
+    offer(port);
 }
 
 fn specialists(
@@ -819,7 +881,19 @@ pub(in crate::solver::decomp) fn search(
         if target.metric == Some(Metric::Defense) && !search.scheduler.stopped() {
             search.garrisons(&sites, &mut random);
         }
-        search.polish();
+        let short_income = target.metric == Some(Metric::Income) && horizon < LONG_HORIZON;
+        search.polish(&sites, short_income);
+        if short_income && !search.scheduler.stopped() {
+            // Restart from the purchases that fit. This lets colonies trade
+            // jobs without protecting queues that never got funded.
+            let built = search.winner.as_ref().map(|w| w.funded(&initial, &hashes));
+            if let Some(plan) = built.filter(|p| p.iter().filter(|c| c.active).count() > 1) {
+                search.parents = Population::default();
+                search.run(vec![plan]);
+                search.evolve(&sites, &mut random);
+                search.polish(&sites, short_income);
+            }
+        }
     }
     let mut winner = search.winner?;
     progress::emit(SolverPhase::Confirming);

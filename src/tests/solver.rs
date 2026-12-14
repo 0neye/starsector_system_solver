@@ -971,6 +971,44 @@ fn single_objective_search_respects_the_first_funded_defense_completion() {
 }
 
 #[test]
+fn short_trade_preserves_income_with_both_safety_floors() {
+    use crate::constants::ColonyItem::{DealmakerHolosuite, FullereneSpool};
+    use crate::system::Infrastructure;
+
+    let planet = PlanetBuilder::new("Greyja")
+        .hazard(150.)
+        .prop("habitable", 1.)
+        .prop("accessibility percent", 64.)
+        .deposit("ores", 3.)
+        .deposit("rare ores", 0.)
+        .deposit("organics", 0.)
+        .deposit("farmland", 0.)
+        .build();
+    let mut system = single_planet_system(planet);
+    system.add_infrastructure("relay".into(), Infrastructure::CommRelay { domain: true });
+    let mut balance = Balance::new(850_000., 6, 3);
+    balance.add_colony_item(FullereneSpool);
+    balance.add_colony_item(DealmakerHolosuite);
+    let floors = Goal::new(f64::NEG_INFINITY, Some(1_150.), Some(7));
+    let result = crate::solve::solve_maximize_with_settings(
+        &system,
+        &balance,
+        Metric::Income,
+        &floors,
+        30,
+        60_000,
+        SolverSettings::default(),
+    )
+    .unwrap();
+    // A verified build on the basic port funds mining, farming, refining,
+    // Commerce and both defense chains by month 29.
+    assert!(result.achieved_income >= 484_822.);
+    assert!(result.months <= 30);
+    assert!(result.achieved_stability >= 7.);
+    assert!(result.achieved_defense >= 1_150.);
+}
+
+#[test]
 fn maximize_stability_spends_instant_upgrades_at_month_zero() {
     let (base, _) = terran_base();
     let balance = Balance::new(125_000., 2, 1);
