@@ -3,7 +3,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHasher};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 
-use crate::constants::Resource;
+use crate::constants::{Resource, COLONIZE_COST};
 use crate::planet::Planet;
 use crate::solver::{Action, Balance};
 
@@ -289,7 +289,7 @@ impl System {
 
         // First, check for uncolonized planets that we can colonize
         for (name, planet) in &self.planets {
-            if !planet.has_colony() && balance.credits() >= 125000.0 {
+            if !planet.has_colony() && balance.credits() >= COLONIZE_COST {
                 actions.push(Action::Colonize(name.clone()));
             }
         }

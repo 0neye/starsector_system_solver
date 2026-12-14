@@ -263,6 +263,28 @@ fn tui_scope_filters_discovery_definition_and_core_worlds() {
 }
 
 #[test]
+fn rank_scope_counts_each_system_once_and_explains_empty_results() {
+    let mut app = App::new(TuiConfig::default(), None);
+    app.systems.insert("A".into(), System::new("A".into()));
+    app.discovery = vec![
+        discovery("A", 1, 0, 0, false),
+        discovery("A", 2, 0, 0, false),
+    ];
+    app.start_rank();
+    assert!(app.status.contains("change scope"));
+    app.scope_mode = ScopeMode::All;
+    assert_eq!(app.visible_scope_names(), ["A"]);
+
+    app.config.credits = 75_000.;
+    app.apply_events(vec![JobEvent::Done(JobOutput::RankComplete(
+        vec![rank_row("A", 0.)],
+        app.config.balance_signature(),
+    ))]);
+    assert!(app.status.contains("125k"));
+    assert_eq!(app.config.credits, 75_000.);
+}
+
+#[test]
 fn tui_balance_change_invalidates_cached_scores() {
     let config = TuiConfig::default();
     let mut app = App::new(config.clone(), None);

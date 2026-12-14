@@ -4,6 +4,8 @@ use nohash_hasher::{BuildNoHashHasher, NoHashHasher};
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 
+pub(crate) const COLONIZE_COST: f64 = 125_000.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Resource {

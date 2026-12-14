@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::extract::db::{InfraRowDb, PlanetRowDb, SaveRow, SystemDiscovery};
 use crate::extract::model::SaveInfo;
-use crate::rank::{sort_rows_best_first, RankRow, RankSortMode};
+use crate::rank::{no_income_hint, sort_rows_best_first, RankRow, RankSortMode};
 use crate::solve::SolveOutcome;
 use crate::solver::pareto::{ParetoPoint, ParetoSolve};
 use crate::solver::{Action, Metric, SolverPhase};
@@ -435,10 +435,9 @@ impl App {
                         signature,
                     });
                 }
-                self.status = if self.rank_rows.iter().all(|r| r.peak_income == 0.0) {
-                    "No positive income found. Check credits and horizon in Setup.".to_string()
-                } else {
-                    format!("ranked {} systems", self.rank_rows.len())
+                self.status = match no_income_hint(&self.rank_rows, self.config.credits) {
+                    Some(hint) => format!("{hint} Press s for Setup."),
+                    None => format!("ranked {} systems", self.rank_rows.len()),
                 };
             }
             JobOutput::SolveComplete { key, result } => {
@@ -463,9 +462,13 @@ impl App {
             self.status = "a job is running - wait or cancel".to_string();
             return;
         }
-        let names: Vec<_> = self.visible_scope_names().into_iter().cloned().collect();
-        if names.is_empty() {
-            self.status = "no systems in current scope".to_string();
+        let systems: Vec<_> = self
+            .visible_scope_names()
+            .into_iter()
+            .map(|name| (name.clone(), self.systems[name].clone()))
+            .collect();
+        if systems.is_empty() {
+            self.status = "No systems in scope. Press u to change scope or s for Setup.".into();
             return;
         }
         self.rank_rows.clear();
@@ -473,8 +476,7 @@ impl App {
         self.rank_selection = 0;
         self.selected_system_name = None;
         self.start_job(Job::Rank {
-            systems: self.systems.clone(),
-            names,
+            systems,
             config: self.config.clone(),
         });
     }
@@ -493,15 +495,17 @@ impl App {
     }
 
     pub fn visible_scope_names(&self) -> Vec<&String> {
-        filter_scope(
+        let mut names = filter_scope(
             &self.discovery,
             self.config.discovery_definition,
             self.config.include_core_worlds,
             self.scope_mode,
-        )
-        .into_iter()
-        .filter(|name| self.systems.contains_key(*name))
-        .collect()
+        );
+        // Multiple discovery records can refer to one name in the system map.
+        names.retain(|name| self.systems.contains_key(*name));
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
     pub fn visible_rank_rows(&self) -> Vec<RankRow> {

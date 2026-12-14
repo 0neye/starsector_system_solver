@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use crate::constants::{FacilityType, Resource, FACILITY_DATA, FACILITY_REQUIREMENTS};
+use crate::constants::{
+    FacilityType, Resource, COLONIZE_COST, FACILITY_DATA, FACILITY_REQUIREMENTS,
+};
 use crate::planet::{upgrade_predecessors, Planet};
 use crate::solver::goal::{AStarSearchResult, Goal, Metric};
 use crate::solver::state::{Action, State};
@@ -69,8 +71,6 @@ impl Objective<'_> {
     }
 }
 
-/// Credits required to colonize a planet (mirrors `apply_action_raw`).
-const COLONIZE_COST: f64 = 125_000.0;
 /// Hard ceiling on simulated months so an infeasible plan bails instead of
 /// looping forever (100 years).
 const MAX_PLAN_MONTHS: i32 = 1_200;

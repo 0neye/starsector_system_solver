@@ -38,8 +38,7 @@ pub enum Job {
         save: String,
     },
     Rank {
-        systems: HashMap<String, System>,
-        names: Vec<String>,
+        systems: Vec<(String, System)>,
         config: TuiConfig,
     },
     Solve {
@@ -208,11 +207,7 @@ fn run_job(job: Job, tx: Sender<JobEvent>) {
             save_dir,
         } => extract_save(db_path, starsector_dir, save_dir, &tx),
         Job::LoadSystems { db_path, save } => load_systems(db_path, save, &tx),
-        Job::Rank {
-            systems,
-            names,
-            config,
-        } => Ok(rank(systems, names, config, &tx)),
+        Job::Rank { systems, config } => Ok(rank(systems, config, &tx)),
         Job::Solve {
             key,
             system_name,
@@ -359,19 +354,12 @@ fn load_details(
     Ok(details)
 }
 
-fn rank(
-    systems: HashMap<String, System>,
-    names: Vec<String>,
-    config: TuiConfig,
-    tx: &Sender<JobEvent>,
-) -> JobOutput {
-    let name_refs: Vec<&String> = names.iter().collect();
+fn rank(systems: Vec<(String, System)>, config: TuiConfig, tx: &Sender<JobEvent>) -> JobOutput {
     let mut sent = 0usize;
-    let total = name_refs.len();
+    let total = systems.len();
     let rows = rank_systems(
-        &systems,
+        systems.into_iter(),
         &config.balance(),
-        &name_refs,
         config.horizon_months,
         config.solver_settings(),
         &mut |row| {

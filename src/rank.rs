@@ -4,6 +4,7 @@ use std::time::Instant;
 use clap::ValueEnum;
 use rayon::prelude::*;
 
+use crate::constants::COLONIZE_COST;
 use crate::solver::{cancel, estimate_rank, Balance, SolverSettings};
 use crate::system::System;
 
@@ -75,42 +76,48 @@ fn rank_value(row: &RankRow, mode: RankSortMode) -> f64 {
     }
 }
 
+pub(crate) fn no_income_hint(rows: &[RankRow], credits: f64) -> Option<String> {
+    if rows.iter().any(|row| row.peak_income > 0.0) {
+        return None;
+    }
+    Some(if credits < COLONIZE_COST {
+        format!(
+            "A first colony costs {:.0}k credits.",
+            COLONIZE_COST / 1_000.0
+        )
+    } else {
+        "No positive income within this horizon.".into()
+    })
+}
+
 /// Score independent systems in parallel. Publish each batch in input order,
 /// then return the full list in the default display order.
 pub fn rank_systems(
-    systems: &HashMap<String, System>,
+    mut systems: impl ExactSizeIterator<Item = (String, System)>,
     balance: &Balance,
-    names: &[&String],
     horizon: i32,
     settings: SolverSettings,
     on_scored: &mut dyn FnMut(&RankRow),
 ) -> Vec<RankRow> {
-    let mut rows = Vec::with_capacity(names.len());
-    // Systems own interior-mutable economy caches. Move a bounded batch of
-    // copies to the workers so no mutable cache is shared between threads.
+    let mut rows = Vec::with_capacity(systems.len());
+    // Each worker owns its system's interior-mutable economy caches.
     // Start large systems first, leaving smaller ones to fill gaps as
     // workers finish. Restore input order before reporting any results.
-    for chunk in names.chunks(8 * rayon::current_num_threads()) {
-        if cancel::is_cancelled() {
-            break;
-        }
-        let mut batch: Vec<_> = chunk
-            .iter()
-            .enumerate()
-            .map(|(i, &name)| (i, name, systems[name].clone()))
-            .collect();
-        batch.sort_unstable_by_key(|(_, _, s)| std::cmp::Reverse(s.planets().len()));
+    let width = 8 * rayon::current_num_threads();
+    while systems.len() > 0 && !cancel::is_cancelled() {
+        let mut batch: Vec<_> = systems.by_ref().take(width).enumerate().collect();
+        batch.sort_unstable_by_key(|(_, (_, s))| std::cmp::Reverse(s.planets().len()));
         let mut scored: Vec<_> = batch
             .into_iter()
             .par_bridge()
-            .map(|(i, name, system)| {
+            .map(|(i, (name, system))| {
                 let started = Instant::now();
                 let planet_count = system.planets().len();
                 let (score, peak_income) = estimate_rank(system, balance, horizon, settings);
                 (
                     i,
                     RankRow {
-                        system: name.clone(),
+                        system: name,
                         planet_count,
                         score,
                         peak_income,

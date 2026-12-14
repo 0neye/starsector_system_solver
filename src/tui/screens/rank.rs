@@ -31,8 +31,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         } else {
             "score"
         },
-        if visible.is_empty() && !app.job.is_running() && app.rank_filter.is_empty() {
-            "r to rank".to_string()
+        if scope_count == 0 && !app.job.is_running() {
+            "u to change scope".to_string()
+        } else if visible.len() < scope_count && !app.job.is_running() && app.rank_filter.is_empty()
+        {
+            format!("{} rows · r to rank", visible.len())
         } else {
             format!("{} rows", visible.len())
         }

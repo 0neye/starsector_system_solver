@@ -116,9 +116,10 @@ fn rank_systems_streams_callback_in_name_order_before_returning() {
     let streamed = RefCell::new(Vec::new());
 
     let rows = rank_systems(
-        &systems,
+        names
+            .into_iter()
+            .map(|name| (name.clone(), systems[name].clone())),
         &rich_balance(),
-        &names,
         0,
         SolverSettings::default(),
         &mut |row| {
@@ -173,9 +174,10 @@ fn rank_scores_are_independent_of_batching_and_worker_count() {
                 let mut balance = Balance::new(5_000_000., 7, 2);
                 balance.add_colony_item(crate::constants::ColonyItem::DealmakerHolosuite);
                 rank_systems(
-                    &systems,
+                    names
+                        .into_iter()
+                        .map(|name| (name.clone(), systems[name].clone())),
                     &balance,
-                    &names,
                     120,
                     SolverSettings::default(),
                     &mut |_| {},

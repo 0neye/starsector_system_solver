@@ -452,7 +452,10 @@ fn run_rank(
     );
 
     let started = std::time::Instant::now();
-    let mut ranked = rank_systems(systems, balance, &names, horizon, settings, &mut |_| {});
+    let selected = names
+        .into_iter()
+        .map(|name| (name.clone(), systems[name].clone()));
+    let mut ranked = rank_systems(selected, balance, horizon, settings, &mut |_| {});
     if sort_mode == RankSortMode::TotalScore {
         sort_rows_best_first(&mut ranked, sort_mode);
     }
@@ -461,8 +464,8 @@ fn run_rank(
         ranked.len(),
         started.elapsed().as_secs_f64()
     );
-    if ranked.iter().all(|r| r.peak_income == 0.0) {
-        eprintln!("No positive income found. Check starting credits and horizon.");
+    if let Some(hint) = rank::no_income_hint(&ranked, balance.credits()) {
+        eprintln!("{hint} Check --credits and --horizon.");
     }
     if csv {
         rank::write_csv(io::stdout().lock(), &ranked, false)?;

@@ -1,6 +1,6 @@
 use crate::planet::PlanetWaitSnapshot;
 use crate::{
-    constants::{AdminType, ColonyItem, FacilityType, FACILITY_DATA},
+    constants::{AdminType, ColonyItem, FacilityType, COLONIZE_COST, FACILITY_DATA},
     System,
 };
 use nohash_hasher::NoHashHasher;
@@ -519,7 +519,7 @@ impl State {
                 self.system.add_makeshift_comm_relay();
             }
             Action::Colonize(planet_hash) => {
-                self.balance.spend_credits(125000.0);
+                self.balance.spend_credits(COLONIZE_COST);
                 self.system
                     .get_planet_mut_by_hash(*planet_hash)
                     .unwrap()
@@ -684,7 +684,7 @@ impl State {
                     .get_planet_mut_by_hash(planet_hash)
                     .unwrap()
                     .set_has_colony(false);
-                self.balance_mut().add_credits(125000.0);
+                self.balance_mut().add_credits(COLONIZE_COST);
             }
             Action::Wait(months) => {
                 if let Some(wait_undo) = self.wait_undo_stack.pop() {
