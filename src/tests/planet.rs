@@ -1,7 +1,7 @@
 //! Planet-level behavior: which facilities a colony can build, and how mining
 //! production responds to the presence/richness of resource deposits.
 
-use crate::constants::{AdminType, FacilityType, Resource, FACILITY_DATA};
+use crate::constants::{AdminType, ColonyItem, FacilityType, Resource, FACILITY_DATA};
 use crate::planet::Planet;
 use crate::solver::state::{Action, State};
 use crate::system::System;
@@ -112,6 +112,48 @@ fn only_habitable_planets_get_the_habitable_bonus() {
         let planet = settled(PlanetBuilder::new("World").prop("habitable", flag));
         assert_eq!(planet.calculate_growth_points(0), 5. + 2. + bonus);
     }
+}
+
+#[test]
+fn a_drone_replicator_suppresses_the_decivilized_population() {
+    use FacilityType::{GroundDefenses, HeavyBatteries};
+    let colony = |decivilized| {
+        settled(
+            PlanetBuilder::new("Ruins")
+                .hazard(150.)
+                .prop("decivilized", decivilized),
+        )
+    };
+    let (peaceful, mut planet) = (colony(0.), colony(1.));
+    assert_eq!(planet.stability(), peaceful.stability() - 2);
+    // A point per size, less 2 for stability 3.
+    assert_eq!(
+        planet.calculate_growth_points(0),
+        peaceful.calculate_growth_points(0) + 3. - 2.
+    );
+    assert_eq!(planet.total_upkeep(), peaceful.total_upkeep());
+
+    planet.add_facility(GroundDefenses);
+    planet
+        .get_facility_mut(GroundDefenses)
+        .unwrap()
+        .add_colony_item_raw(ColonyItem::DroneReplicator);
+    assert_eq!(planet.stability(), peaceful.stability() - 2);
+    let building = planet.total_upkeep();
+    planet.wait(4, false);
+    let check = |planet: &Planet| {
+        // The defenses themselves add a point.
+        assert_eq!(planet.stability(), peaceful.stability() + 1);
+        // The hazard rating drops to 125%, so 5 of 10 points come back.
+        assert_eq!(
+            planet.calculate_growth_points(0),
+            peaceful.calculate_growth_points(0) + 5.
+        );
+        assert!((planet.total_upkeep() - building * 125. / 150.).abs() < 1e-9);
+    };
+    check(&planet);
+    planet.add_facility(HeavyBatteries);
+    check(&planet);
 }
 
 #[test]

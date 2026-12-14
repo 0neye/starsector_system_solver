@@ -35,6 +35,9 @@ fn growth_needed(size: u32) -> f64 {
     300.0 * f64::from(1u32 << size.saturating_sub(3))
 }
 
+/// Hazard rating that a decivilized population adds, in percent.
+const DECIVILIZED_HAZARD: f64 = 25.0;
+
 /// Free port bonuses and penalties reach their final values after a year.
 const FREE_PORT_MATURE_DAYS: u32 = 365;
 
@@ -85,6 +88,7 @@ struct PlanetPropertyCache {
     farmland: Option<f64>,
     water: bool,
     habitable: bool,
+    decivilized: bool,
     accessibility_percent: f64,
 }
 
@@ -99,6 +103,7 @@ impl PlanetPropertyCache {
             water: properties.get("water").copied().unwrap_or(0.0) > 0.0,
             // Loaded planets always have this column, with 0 for false.
             habitable: properties.get("habitable").is_some_and(|&v| v > 0.0),
+            decivilized: properties.get("decivilized").is_some_and(|&v| v > 0.0),
             accessibility_percent: properties
                 .get("accessibility percent")
                 .copied()
@@ -152,7 +157,6 @@ pub struct Planet {
     growth_progress: f64, // Points towards the next size, see `growth_needed`
     free_port_days: u32,  // Days since becoming a free port
     has_hazard_pay: bool,
-    has_decivilized: bool,
     has_colony: bool,
     stability: i32,
     admin: AdminType,
@@ -205,7 +209,6 @@ impl Hash for Planet {
         self.size.hash(state);
         self.free_port_days.hash(state);
         self.has_hazard_pay.hash(state);
-        self.has_decivilized.hash(state);
         self.has_colony.hash(state);
         self.stability.hash(state);
         self.admin.hash(state);
@@ -237,7 +240,6 @@ impl PartialEq for Planet {
             && self.size == other.size
             && self.free_port_days == other.free_port_days
             && self.has_hazard_pay == other.has_hazard_pay
-            && self.has_decivilized == other.has_decivilized
             && self.has_colony == other.has_colony
             && self.stability == other.stability
             && self.admin == other.admin
@@ -284,7 +286,6 @@ impl Planet {
             growth_progress: 0.0,
             free_port_days: 0,
             has_hazard_pay: false,
-            has_decivilized: false,
             has_colony: false,
             stability: 5, // Default stability
             admin: AdminType::Base,
@@ -475,9 +476,10 @@ impl Planet {
         // order is the same floating-point sum as compute_total_upkeep.
         // Growth depends on the number of industries, finished or not.
         if self.has_colony && new_facility.remaining_build_days() > 0 {
+            let hazard = self.current_hazard();
             self.local_growth.set(None);
             if let Some(economy) = self.income_cache.get_mut() {
-                economy.upkeep += new_facility.calculate_upkeep(self.hazard_rating, self.size);
+                economy.upkeep += new_facility.calculate_upkeep(hazard, self.size);
             }
         } else {
             self.invalidate_income_cache();
@@ -505,7 +507,27 @@ impl Planet {
         true
     }
 
-    /// Get the hazard rating of this planet
+    /// Colonizing a decivilized planet leaves part of the old population on
+    /// its fringes. They cost stability and raise the hazard rating, but also
+    /// add growth. A working drone replicator suppresses all of it.
+    fn has_decivilized_population(&self) -> bool {
+        self.property_cache.decivilized
+            && !self
+                .facilities
+                .iter()
+                .any(Facility::suppresses_decivilized_population)
+    }
+
+    /// The hazard rating that upkeep and growth depend on.
+    fn current_hazard(&self) -> f64 {
+        if self.property_cache.decivilized && !self.has_decivilized_population() {
+            self.hazard_rating - DECIVILIZED_HAZARD
+        } else {
+            self.hazard_rating
+        }
+    }
+
+    /// Get the surveyed hazard rating of this planet
     pub fn hazard_rating(&self) -> f64 {
         self.hazard_rating
     }
@@ -522,9 +544,10 @@ impl Planet {
 
         // Hazard pay comes first so that `add_facility` can append the upkeep
         // of a new site and still match this sum exactly.
+        let hazard = self.current_hazard();
         let upkeep = self.facilities.iter().fold(
             self.hazard_pay_points() * HAZARD_PAY_CREDITS_PER_POINT,
-            |total, facility| total + facility.calculate_upkeep(self.hazard_rating, self.size),
+            |total, facility| total + facility.calculate_upkeep(hazard, self.size),
         );
 
         if upkeep < 0.0 {
@@ -617,17 +640,6 @@ impl Planet {
         self.invalidate_income_cache();
     }
 
-    /// Check if this planet has decivilized
-    pub fn has_decivilized(&self) -> bool {
-        self.has_decivilized
-    }
-
-    /// Set the decivilized status of this planet
-    pub fn set_decivilized(&mut self, has_decivilized: bool) {
-        self.has_decivilized = has_decivilized;
-        self.invalidate_income_cache();
-    }
-
     /// Set the base stability of this planet
     pub fn set_base_stability(&mut self, stability: i32) {
         self.stability = stability;
@@ -667,7 +679,7 @@ impl Planet {
         }
 
         // Subtract deciv subpop penalty
-        if self.has_decivilized {
+        if self.has_decivilized_population() {
             total -= 2;
         }
 
@@ -842,7 +854,7 @@ impl Planet {
     /// Growth lost to a hazard rating above 100%: one point per 5%, scaled
     /// up by half for every size above 3.
     fn hazard_growth_penalty(&self) -> f64 {
-        let steps = ((self.hazard_rating - 100.0) / 5.0).round().max(0.0);
+        let steps = ((self.current_hazard() - 100.0) / 5.0).round().max(0.0);
         steps * (1.0 + self.size.saturating_sub(3) as f64 * 0.5)
     }
 
@@ -880,7 +892,7 @@ impl Planet {
         }
 
         // Bonus for deciv subpop
-        if self.has_decivilized {
+        if self.has_decivilized_population() {
             points += self.size as f64;
         }
 
@@ -1290,13 +1302,6 @@ impl Planet {
             differences.push(format!(
                 " Hazard pay status changed from {} to {}",
                 self.has_hazard_pay, other.has_hazard_pay
-            ));
-        }
-
-        if self.has_decivilized != other.has_decivilized {
-            differences.push(format!(
-                " Decivilized status changed from {} to {}",
-                self.has_decivilized, other.has_decivilized
             ));
         }
 

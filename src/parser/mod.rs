@@ -279,6 +279,7 @@ pub fn load_game_data_from_db(
             insert_bool(&mut properties, "habitable", planet.habitable);
             insert_bool(&mut properties, "extreme activity", planet.extreme_activity);
             insert_bool(&mut properties, "water", planet.water);
+            insert_bool(&mut properties, "decivilized", planet.decivilized);
 
             system.add_planet(Planet::new(planet.name, properties));
         }

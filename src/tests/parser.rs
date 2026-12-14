@@ -121,7 +121,7 @@ fn db_loader_matches_csv_semantics() {
                 habitable: true,
                 extreme_activity: false,
                 water: false,
-                conditions: vec!["habitable".to_string()],
+                conditions: vec!["decivilized".to_string(), "habitable".to_string()],
             }],
             infrastructure: vec![
                 InfraRow {
@@ -171,6 +171,7 @@ fn db_loader_matches_csv_semantics() {
     assert_eq!(props.get("habitable"), Some(&1.0));
     assert_eq!(props.get("gas giant"), Some(&0.0));
     assert_eq!(props.get("water"), Some(&0.0));
+    assert_eq!(props.get("decivilized"), Some(&1.0));
 
     let has_nav_buoy = alpha
         .infrastructure()

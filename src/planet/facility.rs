@@ -353,6 +353,10 @@ impl Facility {
         self.colony_item.is_some()
     }
 
+    pub(super) fn suppresses_decivilized_population(&self) -> bool {
+        self.colony_item == Some(ColonyItem::DroneReplicator) && self.working().is_some()
+    }
+
     pub fn get_colony_item(&self) -> Option<ColonyItem> {
         self.colony_item
     }

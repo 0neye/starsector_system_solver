@@ -181,6 +181,7 @@ impl Db {
             );
             CREATE INDEX IF NOT EXISTS idx_systems_name ON systems(name);
             CREATE INDEX IF NOT EXISTS idx_systems_display_name ON systems(display_name);
+            CREATE INDEX IF NOT EXISTS idx_planet_conditions_planet ON planet_conditions(planet_id);
             "#,
         )?;
         // Derive accessibility again if an older rule stored it, so that
@@ -595,7 +596,10 @@ impl Db {
                    survey_level, owner_faction, radius, ruins, farmland, rare_ores,
                    ores, volatiles, organics, accessibility_percent, hazard_percent,
                    hazard_incomplete, no_atmosphere, very_hot, gas_giant, habitable,
-                   extreme_activity, water
+                   extreme_activity, water,
+                   EXISTS(SELECT 1 FROM planet_conditions c
+                          WHERE c.planet_id = planets.id
+                            AND c.condition_id IN ('decivilized', 'decivilized_subpop'))
             FROM planets
             WHERE system_id = ?1
             ORDER BY name ASC
@@ -628,6 +632,7 @@ impl Db {
                     habitable: row.get::<_, i64>(20)? != 0,
                     extreme_activity: row.get::<_, i64>(21)? != 0,
                     water: row.get::<_, i64>(22)? != 0,
+                    decivilized: row.get::<_, i64>(23)? != 0,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -811,6 +816,7 @@ pub struct PlanetRowDb {
     pub(crate) habitable: bool,
     pub(crate) extreme_activity: bool,
     pub(crate) water: bool,
+    pub(crate) decivilized: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1017,6 +1023,7 @@ fn write_planets_csv(path: impl AsRef<Path>, rows: &[PlanetRowDb]) -> Result<()>
         "Habitable",
         "Extreme Activity",
         "Water",
+        "Decivilized",
     ])?;
     for row in rows {
         writer.write_record(vec![
@@ -1036,6 +1043,7 @@ fn write_planets_csv(path: impl AsRef<Path>, rows: &[PlanetRowDb]) -> Result<()>
             bool_str(row.habitable).to_string(),
             bool_str(row.extreme_activity).to_string(),
             bool_str(row.water).to_string(),
+            bool_str(row.decivilized).to_string(),
         ])?;
     }
     writer.flush()?;
