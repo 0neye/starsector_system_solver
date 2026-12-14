@@ -85,6 +85,22 @@ fn planet_type(id: &str) -> Span<'_> {
     Span::styled(id, accent(color))
 }
 
+// The suffix often distinguishes siblings such as "Alpha IV" and "Alpha IV-A".
+fn planet_name(name: &str, width: u16) -> Cell<'_> {
+    let width = usize::from(width);
+    if Span::raw(name).width() <= width {
+        return Cell::from(name);
+    }
+    let mut start = name.len();
+    for (i, _) in name.char_indices().rev() {
+        if Span::raw(&name[i..]).width() >= width {
+            break;
+        }
+        start = i;
+    }
+    Cell::from(format!("…{}", &name[start..]))
+}
+
 pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -110,20 +126,33 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         );
         return;
     };
-    let owner_width = detail
-        .planets
-        .iter()
-        .filter_map(|p| p.row.owner_faction.as_deref())
-        .map(str::len)
-        .max()
-        .unwrap_or(0)
-        .clamp(7, 22) as u16;
-    // On narrow screens the selected planet's conditions remain in the detail pane.
-    let compact = area.width < 68 + owner_width;
+    let width = |field: fn(&PlanetRowDb) -> &str, min, max| {
+        detail
+            .planets
+            .iter()
+            .map(|p| Span::raw(field(&p.row)).width())
+            .max()
+            .unwrap_or(0)
+            .clamp(min, max) as u16
+    };
+    let types = width(|p| &p.planet_type, 8, 16);
+    let surveys = width(|p| p.survey_level.as_deref().unwrap_or("-"), 6, 11);
+    let owners = width(|p| p.owner_faction.as_deref().unwrap_or("-"), 7, 22);
+    let names = width(|p| &p.name, 14, 30);
+    // Two borders, the cursor, five gaps and the hazard column. Leave conditions
+    // to the detail pane when the remaining space won't fit their heading.
+    let available = area
+        .width
+        .saturating_sub(2 + 2 + 5 + 6 + types + surveys + owners);
+    let names = if available < names + 10 {
+        available
+    } else {
+        names
+    };
     let rows = detail.planets.iter().map(|planet| {
         let row = &planet.row;
         Row::new([
-            Cell::from(row.name.as_str()),
+            planet_name(&row.name, names),
             Cell::from(planet_type(&row.planet_type)),
             Cell::from(hazard(row)),
             Cell::from(survey(row.survey_level.as_deref())),
@@ -135,20 +164,12 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let table = Table::new(
         rows,
         [
-            if compact {
-                Constraint::Fill(1)
-            } else {
-                Constraint::Percentage(21)
-            },
-            Constraint::Length(16),
+            Constraint::Length(names),
+            Constraint::Length(types),
             Constraint::Length(6),
-            Constraint::Length(11),
-            Constraint::Length(owner_width),
-            if compact {
-                Constraint::Length(0)
-            } else {
-                Constraint::Fill(1)
-            },
+            Constraint::Length(surveys),
+            Constraint::Length(owners),
+            Constraint::Fill(1),
         ],
     )
     .header(Row::new([
@@ -176,15 +197,21 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         .get(app.system_planet_selection)
         .map(|planet| {
             let row = &planet.row;
-            let access = row.accessibility_percent.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "-".into());
-            let infrastructure = detail.infrastructure.iter().map(|r| r.infrastructure_type.as_str()).collect::<Vec<_>>().join(", ");
+            let access = row.accessibility_percent
+                .map(|v| Span::styled(format!("{v:.0}%"), gradient((v / 100.).clamp(0., 1.))))
+                .unwrap_or_else(|| Span::raw("-"));
+            let infrastructure = detail.infrastructure.iter()
+                .map(|r| r.infrastructure_type.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             vec![
                 Line::from(vec![
                     Span::raw(format!("{} · ", row.name)),
                     planet_type(&row.planet_type),
                     Span::raw(" · hazard "),
                     hazard(row),
-                    Span::raw(format!(" · accessibility {access}")),
+                    Span::raw(" · accessibility "),
+                    access,
                 ]),
                 Line::from(format!("conditions: {}", planet.conditions.join(", "))),
                 Line::from(format!("resources: farmland {:?}, ores {:?}, rare ores {:?}, volatiles {:?}, organics {:?}, ruins {:?}",

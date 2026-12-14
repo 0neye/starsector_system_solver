@@ -41,7 +41,6 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             format!("{} rows", visible.len())
         }
     );
-    let planets = Scale::new(visible.iter().map(|row| row.planet_count as f64));
     let total_scores = Scale::new(visible.iter().map(|row| row.score));
     let per_planet = Scale::new(visible.iter().map(score_per_planet));
     let income = Scale::new(visible.iter().map(|row| row.peak_income));
@@ -50,7 +49,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         Row::new(vec![
             Cell::from((idx + 1).to_string()),
             Cell::from(row.system.as_str()),
-            planets.cell(row.planet_count as f64, 0),
+            Cell::from(Line::from(row.planet_count.to_string()).right_aligned()),
             total_scores.cell(row.score, 1),
             per_planet.cell(score_per_planet(row), 1),
             income.cell(row.peak_income, 0),

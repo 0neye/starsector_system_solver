@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -359,10 +359,10 @@ fn tui_sort_toggle_keeps_the_filtered_rank_and_saves_the_new_order() {
     app.set_config_path_for_test(path.clone());
     app.active_screen = Screen::Rank;
     for (name, score, planets, peak_income) in [
-        ("Hidden", 99., 99, 999_999.),
-        ("Star A", 12., 11, 240_000.),
-        ("Star B", 14., 22, 90_000.),
-        ("Star C", 13., 33, 180_000.),
+        ("Hidden", 99., 1, 999_999.),
+        ("Star A", 12., 2, 240_000.),
+        ("Star B", 14., 3, 90_000.),
+        ("Star C", 13., 5, 180_000.),
     ] {
         app.systems.insert(name.into(), System::new(name.into()));
         app.discovery.push(discovery(name, planets, 1, 1, false));
@@ -390,12 +390,7 @@ fn tui_sort_toggle_keeps_the_filtered_rank_and_saves_the_new_order() {
         let low = cell_at(&screen, "low").fg;
         let high = cell_at(&screen, "high").fg;
         assert_ne!(high, low);
-        for (lo, hi) in [
-            ("11", "33"),
-            ("12.0", "14.0"),
-            ("0.4", "1.1"),
-            ("90000", "240000"),
-        ] {
+        for (lo, hi) in [("12.0", "14.0"), ("2.6", "6.0"), ("90000", "240000")] {
             assert_eq!(cell_at(&screen, lo).fg, low);
             assert_eq!(cell_at(&screen, hi).fg, high);
         }
@@ -419,8 +414,8 @@ fn tui_planet_colors_survive_selection_and_compact_layouts() {
         infrastructure: vec![],
     };
     for (name, kind, hazard, survey, owner) in [
-        ("East", "terran", 100., "FULL", "player"),
-        ("West", "lava", 300., "SEEN", "hegemony"),
+        ("Alpha Haojing IV", "terran", 100., "FULL", "player"),
+        ("Alpha Haojing IV-A", "lava", 300., "SEEN", "hegemony"),
         (
             "North",
             "US_waterAtoll",
@@ -435,6 +430,7 @@ fn tui_planet_colors_survive_selection_and_compact_layouts() {
                 name: name.into(),
                 planet_type: kind.into(),
                 hazard_percent: hazard,
+                accessibility_percent: Some(50.),
                 survey_level: Some(survey.into()),
                 owner_faction: Some(owner.into()),
                 ..Default::default()
@@ -446,6 +442,7 @@ fn tui_planet_colors_survive_selection_and_compact_layouts() {
     app.system_details.insert(system.name.clone(), system);
     handle_key(&mut app, KeyCode::Char('3').into());
     let compact = render(&mut app, 72);
+    cell_at(&compact, " IV-A");
     handle_key(&mut app, KeyCode::Down.into());
     let wide = render(&mut app, 120);
     for labels in [
@@ -459,16 +456,11 @@ fn tui_planet_colors_survive_selection_and_compact_layouts() {
             assert_eq!(cell_at(&wide, text).fg, color);
             color
         });
-        assert_eq!(
-            colors
-                .into_iter()
-                .collect::<std::collections::HashSet<_>>()
-                .len(),
-            4
-        );
+        assert_eq!(colors.into_iter().collect::<HashSet<_>>().len(), 4);
     }
     assert_eq!(cell_at(&compact, "100%").fg, cell_at(&compact, "FULL").fg);
     assert_eq!(cell_at(&wide, "200%").fg, cell_at(&wide, "PRELIMINARY").fg);
+    assert_eq!(cell_at(&wide, "50%").fg, cell_at(&wide, "PRELIMINARY").fg);
 }
 
 #[test]

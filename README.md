@@ -143,14 +143,15 @@ The arrow marks the sorted column. The cursor stays on the same rank, so you
 can compare the top choices without scrolling back. Press Enter to inspect
 the system now on that row.
 
-Planet count, both scores and peak income each run from coral (low) through
-gold to mint (high) across the filtered list. Solve uses the same scale
+Both scores and peak income each run from coral (low) through gold to
+mint (high) across the filtered list. Solve uses the same scale
 separately for income, stability and defense across all frontier points.
 A column with no variation stays neutral.
 
 On the System screen, hazard uses the same colors in every system. It runs
 from mint at 100% or below through gold at 200% to coral at 300% or above.
-A `?` marks an incomplete estimate. Survey labels progress from gray to
+A `?` marks an incomplete estimate. Accessibility runs from coral at 0%
+to mint at 100%. Survey labels progress from gray to
 blue (seen), gold (preliminary) and mint (full). Planet types and owners
 have consistent colors so you can spot them across systems.
 
