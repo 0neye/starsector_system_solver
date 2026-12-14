@@ -149,8 +149,7 @@ pub fn handle_key(app: &mut App, code: KeyCode) {
                     .into_iter()
                     .find(|name| name.to_lowercase().contains(&needle))
                 {
-                    app.selected_system_name = Some(name.clone());
-                    app.system_planet_selection = 0;
+                    app.select_system(name.clone());
                 }
             }
             _ => {}

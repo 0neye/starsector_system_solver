@@ -1,13 +1,14 @@
 use crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Color;
+use ratatui::text::Span;
 use ratatui::widgets::{Block, Borders, Cell, Row, Table, TableState};
 use ratatui::Frame;
 
 use crate::solver::Action;
 use crate::tui::app::{App, Screen};
 
-use super::colored_selection;
+use super::{accent, colored_selection};
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let Some(plan) = app.plan.as_ref() else {
@@ -28,14 +29,13 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             format!("month {}", row.month)
         };
         let checked = plan.checked[index];
-        let mut style = Style::default().fg(action_color(&row.action));
-        if checked {
-            style = style.add_modifier(Modifier::DIM);
-        }
         rows.push(Row::new([
             Cell::from(month),
             Cell::from(if checked { "[x]" } else { "[ ]" }),
-            Cell::from(row.text.as_str()).style(style),
+            Cell::from(Span::styled(
+                row.text.as_str(),
+                accent(action_color(&row.action)),
+            )),
         ]));
     }
     let mut state = TableState::default().with_selected(Some(plan.selection));

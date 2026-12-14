@@ -1,5 +1,5 @@
 use crossterm::event::KeyCode;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
@@ -12,7 +12,7 @@ use crate::solver::pareto::ParetoSolve;
 use crate::solver::Metric;
 use crate::tui::app::{pareto_points, App, Screen, SolveFocus, SolveMode, SolveResult};
 
-use super::{colored_selection, gradient, scale_legend, selected_style, Scale};
+use super::{accent, colored_selection, gradient, scale_legend, selected_style, Scale};
 
 pub fn open(app: &mut App) {
     if app.selected_system_name.is_none() {
@@ -24,12 +24,28 @@ pub fn open(app: &mut App) {
     app.solve_param_selection = param_rows(app).len() - 1;
 }
 
-pub(super) fn result_count(app: &App) -> usize {
-    match &app.solve_result {
-        Some(SolveResult::Pareto(solve)) => pareto_points(solve).count(),
-        Some(SolveResult::Goal(Some(_)) | SolveResult::Maximize(Some(_))) => 1,
-        _ => 0,
+pub(super) fn footer(app: &App) -> String {
+    if app.solve_focus == SolveFocus::Results {
+        return "Enter open plan · Tab parameters · R run · b back".into();
     }
+    let enter = match app.solve_param_selection {
+        0 => "change mode",
+        1 if app.solve_params.mode == SolveMode::Maximize => "change metric",
+        i if i == param_rows(app).len() - 1 => {
+            if app.solve_result.is_some() {
+                "run again"
+            } else {
+                "run"
+            }
+        }
+        _ => "edit",
+    };
+    let results = if app.solve_result_count() > 0 {
+        " · Tab results · p plan"
+    } else {
+        ""
+    };
+    format!("Enter {enter} · R run · m mode{results} · b back")
 }
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
@@ -115,14 +131,12 @@ fn result_lines(app: &App, outcome: &SolveOutcome) -> Vec<Line<'static>> {
         let decimals = usize::from(kind != Metric::Income);
         let (style, note) = if p.mode == SolveMode::Maximize && p.maximize_metric == kind {
             (
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
+                accent(Color::Rgb(99, 213, 231)).add_modifier(Modifier::BOLD),
                 "  objective".into(),
             )
         } else if target > 0. {
             (
-                Style::default().fg(gradient((value / target).clamp(0., 1.))),
+                gradient((value / target).clamp(0., 1.)),
                 format!("  min {target}"),
             )
         } else {
@@ -158,17 +172,9 @@ fn result_lines(app: &App, outcome: &SolveOutcome) -> Vec<Line<'static>> {
 }
 
 fn draw_pareto(frame: &mut Frame<'_>, app: &App, area: Rect, solve: &ParetoSolve) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(4)])
-        .split(area);
-    frame.render_widget(
-        Paragraph::new(format!(
-            "score {:.1} · AUC  stab {:.0}  def {:.0}",
-            solve.score, solve.stability_auc, solve.defense_auc
-        ))
-        .block(Block::default().title("Summary").borders(Borders::ALL)),
-        chunks[0],
+    let summary = format!(
+        " Score {:.1} · AUC  stab {:.0}  def {:.0} ",
+        solve.score, solve.stability_auc, solve.defense_auc
     );
     let recommendation = solve.recommendation.as_ref();
     let income = Scale::new(pareto_points(solve).map(|p| p.income));
@@ -198,6 +204,16 @@ fn draw_pareto(frame: &mut Frame<'_>, app: &App, area: Rect, solve: &ParetoSolve
     });
     let selected = (app.solve_focus == SolveFocus::Results).then_some(app.solve_result_selection);
     let mut state = TableState::default().with_selected(selected);
+    let count = app.solve_result_count();
+    let position = match selected {
+        Some(i) => format!("{}/{count}", i + 1),
+        None => format!("{count} plans"),
+    };
+    let star = if recommendation.is_some() {
+        " · * recommended"
+    } else {
+        ""
+    };
     let compact = area.width < 60;
     let table = Table::new(
         rows,
@@ -220,15 +236,15 @@ fn draw_pareto(frame: &mut Frame<'_>, app: &App, area: Rect, solve: &ParetoSolve
     ]))
     .block(
         Block::default()
-            .title("Frontiers")
+            .title(summary)
             .borders(Borders::ALL)
-            .title_bottom(" * recommended ")
+            .title_bottom(format!(" {position}{star} "))
             .title_bottom(scale_legend()),
     )
     .row_highlight_style(colored_selection())
     .highlight_spacing(HighlightSpacing::Always)
     .highlight_symbol("> ");
-    frame.render_stateful_widget(table, chunks[1], &mut state);
+    frame.render_stateful_widget(table, area, &mut state);
 }
 
 pub fn handle_key(app: &mut App, code: KeyCode) {
@@ -246,7 +262,7 @@ pub fn handle_key(app: &mut App, code: KeyCode) {
     }
 
     match code {
-        KeyCode::Tab if result_count(app) > 0 => {
+        KeyCode::Tab if app.solve_result_count() > 0 => {
             app.solve_focus = match app.solve_focus {
                 SolveFocus::Parameters => SolveFocus::Results,
                 SolveFocus::Results => SolveFocus::Parameters,
@@ -280,7 +296,7 @@ pub fn handle_key(app: &mut App, code: KeyCode) {
 
 fn move_selection(app: &mut App, delta: i32) {
     if app.solve_focus == SolveFocus::Results {
-        let max = result_count(app).saturating_sub(1);
+        let max = app.solve_result_count().saturating_sub(1);
         app.solve_result_selection = if delta < 0 {
             app.solve_result_selection.saturating_sub(1)
         } else {

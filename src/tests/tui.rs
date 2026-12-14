@@ -11,7 +11,9 @@ use crate::constants::{ColonyItem, FacilityType};
 use crate::extract::db::SystemDiscovery;
 use crate::rank::RankRow;
 use crate::solve::{solve_goal, solve_maximize, SolveOutcome};
-use crate::solver::pareto::{FrontierKind, ParetoPoint, ParetoSolve};
+use crate::solver::pareto::{
+    FrontierKind, ParetoPoint, ParetoSolve, DEFENSE_FLOORS, STABILITY_FLOORS,
+};
 use crate::solver::state::format_action;
 use crate::solver::{Action, Goal, Metric};
 use crate::system::System;
@@ -318,10 +320,18 @@ fn tui_balance_change_invalidates_cached_scores() {
         rows: vec![rank_row("Alpha", 1.0)],
         signature: config.balance_signature(),
     });
-
+    app.select_system("Alpha".into());
+    app.solve_params.mode = SolveMode::Goal;
+    app.apply_events(vec![JobEvent::Done(JobOutput::SolveComplete {
+        key: app.solve_cache_key().unwrap(),
+        result: SolveResult::Goal(None),
+    })]);
+    assert!(app.solve_result.is_some());
+    app.config.credits += 1.;
     app.mark_rank_stale();
 
     assert!(app.rank_cache.is_empty());
+    assert!(app.solve_result.is_none());
     assert!(app.status.contains("scores are stale"));
 }
 
@@ -384,6 +394,10 @@ fn tui_sort_toggle_keeps_the_filtered_rank_and_saves_the_new_order() {
     std::fs::remove_file(path).unwrap();
     handle_key(&mut app, KeyCode::Enter.into());
     assert_eq!(app.selected_system_name.as_deref(), Some("Star B"));
+    for key in ['b', '/', 'o'] {
+        handle_key(&mut app, KeyCode::Char(key).into());
+    }
+    cell_at(&render(&mut app, 72), "Filter: o_");
 }
 
 #[test]
@@ -391,41 +405,57 @@ fn tui_frontiers_compare_each_metric_across_all_plans_including_the_selection() 
     let mut app = App::new(TuiConfig::default(), None);
     app.selected_system_name = Some("Mia".into());
     handle_key(&mut app, KeyCode::Char('4').into());
-    let first = ParetoPoint {
-        kind: FrontierKind::Stability,
-        floor: 6.,
-        income: 237450.,
-        stability: 6.5,
-        defense: 1721.5,
-        months: 32,
-        actions: vec![],
-    };
-    let second = ParetoPoint {
-        kind: FrontierKind::Defense,
-        floor: 750.,
-        income: 193216.,
-        stability: 9.1,
-        defense: 897.4,
-        months: 39,
-        actions: vec![],
-    };
+    let defense_frontier: Vec<_> = DEFENSE_FLOORS
+        .into_iter()
+        .map(|floor| ParetoPoint {
+            kind: FrontierKind::Defense,
+            floor,
+            income: 193216.,
+            stability: 9.1,
+            defense: floor.max(897.4),
+            months: 39,
+            actions: vec![],
+        })
+        .collect();
     app.solve_result = Some(SolveResult::Pareto(ParetoSolve {
-        stability_frontier: vec![first],
-        defense_frontier: vec![second],
+        stability_frontier: STABILITY_FLOORS
+            .into_iter()
+            .map(|floor| ParetoPoint {
+                kind: FrontierKind::Stability,
+                floor: floor.into(),
+                income: 237450.,
+                stability: f64::from(floor).max(6.5),
+                defense: 1721.5,
+                months: 32,
+                actions: vec![],
+            })
+            .collect(),
+        recommendation: defense_frontier.last().cloned(),
+        defense_frontier,
         stability_auc: 0.,
         defense_auc: 0.,
         score: 0.,
-        recommendation: None,
     }));
     handle_key(&mut app, KeyCode::Tab.into());
     for width in [72, 80, 120] {
         let screen = render(&mut app, width);
         cell_at(&screen, ">  stability");
-        for (lo, hi) in [("193216", "237450"), ("6.5", "9.1"), ("897.4", "1721.5")] {
+        cell_at(&screen, "*defense");
+        cell_at(&screen, "1/11");
+        for (lo, hi) in [("193216", "237450"), ("6.5", "10.0"), ("897.4", "1721.5")] {
             assert_eq!(cell_at(&screen, lo).fg, cell_at(&screen, "low").fg);
             assert_eq!(cell_at(&screen, hi).fg, cell_at(&screen, "high").fg);
         }
     }
+    // A rerun finishing while we browse must not change what Enter does.
+    handle_key(&mut app, KeyCode::Down.into());
+    app.apply_events(vec![JobEvent::Done(JobOutput::SolveComplete {
+        key: app.solve_cache_key().unwrap(),
+        result: app.solve_result.clone().unwrap(),
+    })]);
+    assert_eq!(app.solve_result_selection, 1);
+    handle_key(&mut app, KeyCode::Enter.into());
+    assert_eq!(app.active_screen, Screen::Plan);
 }
 
 #[test]
@@ -461,6 +491,23 @@ fn tui_single_result_opens_a_color_coded_checklist_across_waits() {
     let build = cell_at(&screen, "Build Megaport").fg;
     assert_ne!(build, cell_at(&screen, "Colonize").fg);
     assert_ne!(build, cell_at(&screen, "Improve Megaport").fg);
+
+    // Revisit this checklist after inspecting another system.
+    app.systems
+        .insert("Other".into(), System::new("Other".into()));
+    app.discovery.push(discovery("Other", 1, 1, 1, false));
+    app.rank_rows.push(rank_row("Other", 1.));
+    for key in [
+        KeyCode::Char('2'),
+        KeyCode::Enter,
+        KeyCode::Char('5'),
+        KeyCode::Char('b'),
+    ] {
+        handle_key(&mut app, key.into());
+    }
+    assert_eq!(app.selected_system_name.as_deref(), Some("Other"));
+    assert_eq!(app.active_screen, Screen::Solve);
+    assert!(app.solve_result.is_none());
 }
 
 #[test]
@@ -477,7 +524,9 @@ fn tui_solve_opens_on_run_even_after_viewing_another_systems_results() {
         handle_key(&mut app, KeyCode::Char('s').into());
         assert_eq!(app.active_screen, Screen::Solve);
         handle_key(&mut app, KeyCode::Tab.into());
-        cell_at(&render(&mut app, 80), "> [Run]");
+        let screen = render(&mut app, 80);
+        cell_at(&screen, "> [Run]");
+        cell_at(&screen, "Enter run");
     }
     // A previous system's job may finish after the switch.
     app.apply_events(vec![JobEvent::Done(JobOutput::SolveComplete {

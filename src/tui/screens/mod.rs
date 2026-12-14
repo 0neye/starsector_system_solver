@@ -169,6 +169,7 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         return;
     }
 
+    let solve_hint;
     let text = if app.editing_filter {
         "Type to search · Enter/Esc done · Backspace delete"
     } else if app.editing_solve_param {
@@ -178,13 +179,10 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Screen::Saves => "Enter activate/extract · e extract · j/k move · ? help · q quit",
             Screen::Rank => "Enter inspect · o toggle sort · u scope · r rank · / filter · x CSV",
             Screen::System => "b/Esc back · / search active scope · j/k planet · s solve · S setup",
-            Screen::Solve if app.solve_focus == super::app::SolveFocus::Results => {
-                "Enter open plan · Tab parameters · j/k move · R run · b back"
+            Screen::Solve => {
+                solve_hint = solve::footer(app);
+                &solve_hint
             }
-            Screen::Solve if solve::result_count(app) == 0 => {
-                "Enter select · R run · m mode · j/k move · b back"
-            }
-            Screen::Solve => "Enter select · R run · m mode · Tab results · p plan · b back",
             Screen::Plan => "Space toggle · n next unchecked · x export text · b/Esc back to solve",
         }
     };
@@ -203,7 +201,7 @@ fn draw_modal(frame: &mut Frame<'_>, app: &mut App, modal: Modal) {
                         Move: j/k or arrows · Enter drill in · Esc back/close\n\
                         Rank: r rank · o toggle sort · u scope · / filter · x export CSV\n\
                         System: / jump to system · s solve this system · S setup\n\
-                        Solve: Enter select · R run · m mode · Tab results · p plan\n\
+                        Solve: Enter on [Run] or R to run · m mode · Tab results · p plan\n\
                         Jobs: x cancels rank/solve (extract/load detach)";
             frame.render_widget(
                 Paragraph::new(text)
@@ -262,6 +260,11 @@ fn colored_selection() -> Style {
     Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
 }
 
+// Keep the bright palette legible on light terminals, including in reverse video.
+fn accent(color: Color) -> Style {
+    Style::default().fg(color).bg(Color::Rgb(20, 24, 32))
+}
+
 struct Scale {
     low: f64,
     high: f64,
@@ -281,16 +284,15 @@ impl Scale {
     }
 
     fn cell(&self, value: f64, decimals: usize) -> Cell<'static> {
-        let cell = Cell::from(Line::from(format!("{value:.decimals$}")).right_aligned());
+        let mut text = Span::raw(format!("{value:.decimals$}"));
         if self.low < self.high && value.is_finite() {
-            cell.style(gradient((value - self.low) / (self.high - self.low)))
-        } else {
-            cell
+            text = text.style(gradient((value - self.low) / (self.high - self.low)));
         }
+        Cell::from(Line::from(text).right_aligned())
     }
 }
 
-fn gradient(t: f64) -> Color {
+fn gradient(t: f64) -> Style {
     let low = [255., 123., 114.];
     let mid = [246., 201., 94.];
     let high = [74., 222., 176.];
@@ -300,7 +302,7 @@ fn gradient(t: f64) -> Color {
         (mid, high, t * 2. - 1.)
     };
     let channel = |i: usize| (a[i] + t * (b[i] - a[i])).round() as u8;
-    Color::Rgb(channel(0), channel(1), channel(2))
+    accent(Color::Rgb(channel(0), channel(1), channel(2)))
 }
 
 fn scale_legend() -> Line<'static> {

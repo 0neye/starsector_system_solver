@@ -60,7 +60,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         .borders(Borders::ALL)
         .title_bottom(scale_legend());
     if !app.rank_filter.is_empty() || app.editing_filter {
-        block = block.title_bottom(Span::styled(format!(" /{} ", app.rank_filter), Color::Cyan));
+        let caret = if app.editing_filter { "_" } else { "" };
+        block = block.title_bottom(Span::styled(
+            format!(" Filter: {}{caret} ", app.rank_filter),
+            Color::Cyan,
+        ));
     }
     app.rank_selection = app.rank_selection.min(visible.len().saturating_sub(1));
     let mut state = TableState::default().with_selected(Some(app.rank_selection));
@@ -87,7 +91,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             Constraint::Length(if compact { 8 } else { 13 }),
             Constraint::Length(12),
             Constraint::Length(if compact { 8 } else { 11 }),
-            Constraint::Length(8),
+            Constraint::Length(if area.width < 80 { 0 } else { 8 }),
         ],
     )
     .header(Row::new([

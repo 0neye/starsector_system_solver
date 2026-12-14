@@ -398,6 +398,8 @@ impl App {
                 player_balance,
             } => {
                 self.systems = systems;
+                // The cache keys are local to this save's economy.
+                self.solve_cache.clear();
                 self.discovery = discovery;
                 self.system_details = details;
                 let seeded = player_balance
@@ -436,15 +438,20 @@ impl App {
                 };
             }
             JobOutput::SolveComplete { key, result } => {
-                let current = self.solve_cache_key().as_ref() == Some(&key);
-                self.solve_cache.retain(|entry| entry.key != key);
-                self.solve_cache.push(SolveCacheEntry { key, result });
-                if current {
-                    self.restore_solve_cache();
+                if self.solve_cache_key().as_ref() == Some(&key) {
+                    self.solve_result = Some(result.clone());
+                    let count = self.solve_result_count();
+                    self.solve_result_selection =
+                        self.solve_result_selection.min(count.saturating_sub(1));
+                    if count == 0 {
+                        self.solve_focus = SolveFocus::Parameters;
+                    }
                     self.status = "solve complete".to_string();
                 } else {
-                    self.status = "previous solve cached".to_string();
+                    self.status = "Solve cached for a previous system or settings.".into();
                 }
+                self.solve_cache.retain(|entry| entry.key != key);
+                self.solve_cache.push(SolveCacheEntry { key, result });
             }
         }
     }
@@ -545,6 +552,7 @@ impl App {
     pub fn mark_rank_stale(&mut self) {
         self.rank_cache.clear();
         self.rank_rows_stale = !self.rank_rows.is_empty();
+        self.restore_solve_cache();
         self.status = "scores are stale (settings changed) - r to re-rank".to_string();
     }
 
@@ -559,10 +567,17 @@ impl App {
     pub fn open_selected_system(&mut self) {
         let rows = self.visible_rank_rows();
         if let Some(row) = rows.get(self.rank_selection) {
-            self.selected_system_name = Some(row.system.clone());
-            self.system_planet_selection = 0;
+            self.select_system(row.system.clone());
             self.active_screen = Screen::System;
             self.status = format!("system: {}", row.system);
+        }
+    }
+
+    pub fn select_system(&mut self, name: String) {
+        self.system_planet_selection = 0;
+        if self.selected_system_name.as_ref() != Some(&name) {
+            self.selected_system_name = Some(name);
+            self.restore_solve_cache();
         }
     }
 
@@ -593,13 +608,20 @@ impl App {
 
     pub fn restore_solve_cache(&mut self) {
         self.solve_focus = SolveFocus::Parameters;
-        if let Some(key) = self.solve_cache_key() {
-            self.solve_result = self
-                .solve_cache
+        self.solve_result_selection = 0;
+        self.solve_result = self.solve_cache_key().and_then(|key| {
+            self.solve_cache
                 .iter()
                 .find(|entry| entry.key == key)
-                .map(|entry| entry.result.clone());
-            self.solve_result_selection = 0;
+                .map(|entry| entry.result.clone())
+        });
+    }
+
+    pub fn solve_result_count(&self) -> usize {
+        match &self.solve_result {
+            Some(SolveResult::Pareto(solve)) => pareto_points(solve).count(),
+            Some(SolveResult::Goal(Some(_)) | SolveResult::Maximize(Some(_))) => 1,
+            _ => 0,
         }
     }
 
