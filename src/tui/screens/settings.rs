@@ -177,17 +177,7 @@ fn begin_edit_or_toggle(app: &mut App) {
             };
         }
         6 => app.config.include_core_worlds = !app.config.include_core_worlds,
-        7 => {
-            app.config.rank_by_score_per_planet = !app.config.rank_by_score_per_planet;
-            app.status = format!(
-                "rank sort: {}",
-                if app.config.rank_by_score_per_planet {
-                    "score/planet"
-                } else {
-                    "score"
-                }
-            );
-        }
+        7 => app.toggle_rank_sort(),
         8 => {
             app.config.include_industry_upgrades = !app.config.include_industry_upgrades;
             app.mark_rank_stale();

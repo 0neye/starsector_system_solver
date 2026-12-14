@@ -6,9 +6,29 @@ use ratatui::Frame;
 
 use crate::solver::pareto::ParetoSolve;
 use crate::solver::Metric;
-use crate::tui::app::{pareto_points, App, SolveFocus, SolveMode, SolveResult};
+use crate::tui::app::{pareto_points, App, Screen, SolveFocus, SolveMode, SolveResult};
 
 use super::selected_style;
+
+pub fn open(app: &mut App) {
+    if app.selected_system_name.is_none() {
+        app.status = "Open a system first.".into();
+        return;
+    }
+    app.active_screen = Screen::Solve;
+    app.restore_solve_cache();
+    app.solve_param_selection = param_rows(app).len() - 1;
+}
+
+fn result_count(app: &App) -> usize {
+    match &app.solve_result {
+        Some(SolveResult::Pareto(solve)) => {
+            solve.stability_frontier.len() + solve.defense_frontier.len()
+        }
+        Some(SolveResult::Goal(Some(_)) | SolveResult::Maximize(Some(_))) => 1,
+        _ => 0,
+    }
+}
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     if app.selected_system_name.is_none() {
@@ -50,7 +70,7 @@ fn draw_results(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let Some(result) = app.solve_result.as_ref() else {
         frame.render_widget(
             Paragraph::new(
-                "Press R to run. The time budget is enforced; x cancels a running solve.",
+                "Select [Run] and press Enter, or press R from any row. Press x to cancel a running solve.",
             )
             .wrap(Wrap { trim: true })
             .block(Block::default().title("Results").borders(Borders::ALL)),
@@ -175,45 +195,32 @@ pub fn handle_key(app: &mut App, code: KeyCode) {
     }
 
     match code {
-        KeyCode::Tab => {
+        KeyCode::Tab if result_count(app) > 0 => {
             app.solve_focus = match app.solve_focus {
                 SolveFocus::Parameters => SolveFocus::Results,
                 SolveFocus::Results => SolveFocus::Parameters,
             }
         }
-        KeyCode::Char('b') => app.active_screen = crate::tui::app::Screen::System,
+        KeyCode::Char('b') => app.active_screen = Screen::System,
         KeyCode::Char('R') | KeyCode::Char('r') => app.start_solve(),
         KeyCode::Char('m') => {
             cycle_mode(app, 1);
-            app.restore_solve_cache();
+            app.solve_param_selection = param_rows(app).len() - 1;
         }
         KeyCode::Enter if app.solve_focus == SolveFocus::Results => app.open_plan(),
         KeyCode::Char('p') => app.open_plan(),
         KeyCode::Enter => activate_param(app),
         KeyCode::Char('j') | KeyCode::Down => move_selection(app, 1),
         KeyCode::Char('k') | KeyCode::Up => move_selection(app, -1),
-        KeyCode::Left => {
+        KeyCode::Left | KeyCode::Right => {
+            let delta = if code == KeyCode::Left { -1 } else { 1 };
             if app.solve_focus == SolveFocus::Parameters && app.solve_param_selection == 0 {
-                cycle_mode(app, -1);
-                app.restore_solve_cache();
+                cycle_mode(app, delta);
             } else if app.solve_focus == SolveFocus::Parameters
                 && app.solve_params.mode == SolveMode::Maximize
                 && app.solve_param_selection == 1
             {
-                cycle_metric(app, -1);
-                app.restore_solve_cache();
-            }
-        }
-        KeyCode::Right => {
-            if app.solve_focus == SolveFocus::Parameters && app.solve_param_selection == 0 {
-                cycle_mode(app, 1);
-                app.restore_solve_cache();
-            } else if app.solve_focus == SolveFocus::Parameters
-                && app.solve_params.mode == SolveMode::Maximize
-                && app.solve_param_selection == 1
-            {
-                cycle_metric(app, 1);
-                app.restore_solve_cache();
+                cycle_metric(app, delta);
             }
         }
         _ => {}
@@ -222,10 +229,7 @@ pub fn handle_key(app: &mut App, code: KeyCode) {
 
 fn move_selection(app: &mut App, delta: i32) {
     if app.solve_focus == SolveFocus::Results {
-        let max = match app.solve_result.as_ref() {
-            Some(SolveResult::Pareto(solve)) => pareto_points(solve).len().saturating_sub(1),
-            _ => 0,
-        };
+        let max = result_count(app).saturating_sub(1);
         app.solve_result_selection = if delta < 0 {
             app.solve_result_selection.saturating_sub(1)
         } else {
@@ -245,10 +249,8 @@ fn activate_param(app: &mut App) {
     let last = param_rows(app).len().saturating_sub(1);
     if app.solve_param_selection == 0 {
         cycle_mode(app, 1);
-        app.restore_solve_cache();
     } else if app.solve_params.mode == SolveMode::Maximize && app.solve_param_selection == 1 {
         cycle_metric(app, 1);
-        app.restore_solve_cache();
     } else if app.solve_param_selection == last {
         app.start_solve();
     } else {
@@ -269,6 +271,7 @@ fn cycle_metric(app: &mut App, delta: i32) {
         (current + 1) % metrics.len()
     };
     app.solve_params.maximize_metric = metrics[next];
+    app.restore_solve_cache();
 }
 
 fn cycle_mode(app: &mut App, delta: i32) {
@@ -283,9 +286,7 @@ fn cycle_mode(app: &mut App, delta: i32) {
         (current + 1) % modes.len()
     };
     app.solve_params.mode = modes[next];
-    app.solve_param_selection = app
-        .solve_param_selection
-        .min(param_rows(app).len().saturating_sub(1));
+    app.restore_solve_cache();
 }
 
 fn commit_edit(app: &mut App) {

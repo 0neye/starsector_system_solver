@@ -4,7 +4,7 @@ use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
 
-use crate::rank::{score_per_planet, RankSortMode};
+use crate::rank::score_per_planet;
 
 use super::super::app::{App, Modal, ScopeMode};
 use super::selected_style;
@@ -29,7 +29,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         if app.config.rank_by_score_per_planet {
             "score/planet"
         } else {
-            "score"
+            "total score"
         },
         if scope_count == 0 && !app.job.is_running() {
             "u to change scope".to_string()
@@ -90,36 +90,6 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     }
 }
 
-pub fn draw_sort(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let text = [
-        (
-            RankSortMode::ScorePerPlanet,
-            "score/planet",
-            "favor concentrated high-value systems",
-        ),
-        (
-            RankSortMode::TotalScore,
-            "score",
-            "favor highest total system potential",
-        ),
-    ]
-    .into_iter()
-    .map(|(mode, name, desc)| {
-        let marker = if app.rank_sort_mode() == mode {
-            "> "
-        } else {
-            "  "
-        };
-        format!("{marker}{name:<14} {desc}")
-    })
-    .collect::<Vec<_>>()
-    .join("\n");
-    frame.render_widget(
-        Paragraph::new(text).block(Block::default().title("Sort").borders(Borders::ALL)),
-        area,
-    );
-}
-
 pub fn handle_key(app: &mut App, code: KeyCode) {
     if app.editing_filter {
         match code {
@@ -146,20 +116,15 @@ pub fn handle_key(app: &mut App, code: KeyCode) {
             app.rank_filter.clear();
         }
         KeyCode::Char('r') => app.start_rank(),
-        KeyCode::Char('o') => app.open_rank_sort_picker(),
+        KeyCode::Char('o') => {
+            app.toggle_rank_sort();
+            if let Err(err) = app.config.save(app.config_path()) {
+                app.status = err;
+            }
+        }
         KeyCode::Char('u') => cycle_scope(app),
         KeyCode::Char('x') => app.export_rank_csv(),
         KeyCode::Enter => app.open_selected_system(),
-        _ => {}
-    }
-}
-
-pub fn handle_sort_key(app: &mut App, code: KeyCode) {
-    match code {
-        KeyCode::Char('j') | KeyCode::Down => app.move_rank_sort_picker(1),
-        KeyCode::Char('k') | KeyCode::Up => app.move_rank_sort_picker(-1),
-        KeyCode::Enter => app.close_rank_sort_picker(),
-        KeyCode::Esc => app.cancel_rank_sort_picker(),
         _ => {}
     }
 }

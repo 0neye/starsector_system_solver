@@ -27,7 +27,6 @@ pub enum Screen {
 pub enum Modal {
     Help,
     Settings,
-    RankSort,
     SpoilerConfirm,
     QuitConfirm,
 }
@@ -162,8 +161,6 @@ pub struct App {
     pub discovery: Vec<SystemDiscovery>,
     pub scope_mode: ScopeMode,
     pub spoiler_confirmed: bool,
-    pub rank_sort_picker_original: Option<bool>,
-    pub rank_sort_picker_selected: Option<String>,
     pub rank_rows: Vec<RankRow>,
     pub rank_selection: usize,
     pub selected_system_name: Option<String>,
@@ -211,8 +208,6 @@ impl App {
             discovery: Vec::new(),
             scope_mode: ScopeMode::Discovered,
             spoiler_confirmed: false,
-            rank_sort_picker_original: None,
-            rank_sort_picker_selected: None,
             rank_rows: Vec::new(),
             rank_selection: 0,
             selected_system_name: None,
@@ -441,10 +436,12 @@ impl App {
                 };
             }
             JobOutput::SolveComplete { key, result } => {
-                self.solve_result = Some(result.clone());
-                self.solve_result_selection = 0;
+                let current = self.solve_cache_key().as_ref() == Some(&key);
                 self.solve_cache.retain(|entry| entry.key != key);
                 self.solve_cache.push(SolveCacheEntry { key, result });
+                if current {
+                    self.restore_solve_cache();
+                }
                 self.status = "solve complete".to_string();
             }
         }
@@ -539,65 +536,8 @@ impl App {
         self.selected_system_name = None;
     }
 
-    pub fn open_rank_sort_picker(&mut self) {
-        self.rank_sort_picker_original = Some(self.config.rank_by_score_per_planet);
-        self.rank_sort_picker_selected = self
-            .visible_rank_rows()
-            .get(self.rank_selection)
-            .map(|row| row.system.clone());
-        self.modal = Some(Modal::RankSort);
-    }
-
-    pub fn move_rank_sort_picker(&mut self, delta: i32) {
-        let modes = [true, false];
-        let current = modes
-            .iter()
-            .position(|mode| *mode == self.config.rank_by_score_per_planet)
-            .unwrap_or(0);
-        let next = if delta < 0 {
-            current.saturating_sub(1)
-        } else {
-            (current + 1).min(modes.len().saturating_sub(1))
-        };
-        self.config.rank_by_score_per_planet = modes[next];
-        self.restore_rank_sort_picker_selection();
-    }
-
-    pub fn close_rank_sort_picker(&mut self) {
-        let original = self.rank_sort_picker_original.take();
-        self.rank_sort_picker_selected = None;
-        self.modal = None;
-        if original == Some(self.config.rank_by_score_per_planet) {
-            return;
-        }
-
-        match self.config.save(&self.config_path) {
-            Ok(()) => {
-                self.status = format!("rank sort: {}", rank_sort_name(self.rank_sort_mode()));
-            }
-            Err(err) => self.status = err,
-        }
-    }
-
-    pub fn cancel_rank_sort_picker(&mut self) {
-        if let Some(original) = self.rank_sort_picker_original {
-            self.config.rank_by_score_per_planet = original;
-            self.restore_rank_sort_picker_selection();
-        }
-        self.close_rank_sort_picker();
-    }
-
-    pub fn restore_rank_sort_picker_selection(&mut self) {
-        let Some(selected) = self.rank_sort_picker_selected.clone() else {
-            return;
-        };
-        if let Some(index) = self
-            .visible_rank_rows()
-            .iter()
-            .position(|row| row.system == selected)
-        {
-            self.rank_selection = index;
-        }
+    pub fn toggle_rank_sort(&mut self) {
+        self.config.rank_by_score_per_planet = !self.config.rank_by_score_per_planet;
     }
 
     pub fn mark_rank_stale(&mut self) {
@@ -622,15 +562,6 @@ impl App {
             self.active_screen = Screen::System;
             self.status = format!("system: {}", row.system);
         }
-    }
-
-    pub fn open_solve_for_selected_system(&mut self) {
-        if self.selected_system_name.is_none() {
-            self.status = "open a system first".to_string();
-            return;
-        }
-        self.active_screen = Screen::Solve;
-        self.restore_solve_cache();
     }
 
     pub fn current_system(&self) -> Option<&System> {
@@ -659,6 +590,7 @@ impl App {
     }
 
     pub fn restore_solve_cache(&mut self) {
+        self.solve_focus = SolveFocus::Parameters;
         if let Some(key) = self.solve_cache_key() {
             self.solve_result = self
                 .solve_cache
@@ -915,11 +847,4 @@ fn civil_from_days(days_since_unix_epoch: i64) -> (i32, u32, u32) {
     let month = mp + if mp < 10 { 3 } else { -9 };
     let year = y + if month <= 2 { 1 } else { 0 };
     (year as i32, month as u32, day as u32)
-}
-
-fn rank_sort_name(mode: RankSortMode) -> &'static str {
-    match mode {
-        RankSortMode::ScorePerPlanet => "score/planet",
-        RankSortMode::TotalScore => "score",
-    }
 }

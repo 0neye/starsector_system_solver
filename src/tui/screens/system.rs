@@ -171,7 +171,7 @@ pub fn handle_key(app: &mut App, code: KeyCode) {
             app.system_planet_selection = app.system_planet_selection.saturating_sub(1)
         }
         KeyCode::Char('b') => app.active_screen = Screen::Rank,
-        KeyCode::Char('s') => app.open_solve_for_selected_system(),
+        KeyCode::Char('s') => super::solve::open(app),
         KeyCode::Char('S') => app.modal = Some(Modal::Settings),
         KeyCode::Char('/') => {
             app.editing_filter = true;

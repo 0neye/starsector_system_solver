@@ -173,10 +173,10 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         match app.active_screen {
             Screen::Saves => "Enter activate/extract · e extract · j/k move · ? help · q quit",
             Screen::Rank => {
-                "Enter inspect · o sort · u scope · r re-rank · / filter · x export csv"
+                "Enter inspect · o toggle sort · u scope · r re-rank · / filter · x export CSV"
             }
             Screen::System => "b/Esc back · / search active scope · j/k planet · s solve · S setup",
-            Screen::Solve => "Tab focus · Enter edit/cycle · R run · m mode · p plan · b back",
+            Screen::Solve => "Enter select · R run · m mode · Tab results · p plan · b back",
             Screen::Plan => "Space toggle · n next unchecked · x export text · b/Esc back to solve",
         }
     };
@@ -193,9 +193,9 @@ fn draw_modal(frame: &mut Frame<'_>, app: &mut App, modal: Modal) {
         Modal::Help => {
             let text = "Global: 1 Saves · 2 Rank · 3 System · 4 Solve · 5 Plan · s Setup · ? Help · q Quit\n\
                         Move: j/k or arrows · Enter drill in · Esc back/close\n\
-                        Rank: r rank · o sort · u scope · / filter · x export CSV\n\
+                        Rank: r rank · o toggle sort · u scope · / filter · x export CSV\n\
                         System: / jump to system · s solve this system · S setup\n\
-                        Solve: Tab panes · Enter edit/cycle · R run · p plan\n\
+                        Solve: Enter select · R run · m mode · Tab results · p plan\n\
                         Jobs: x cancels rank/solve (extract/load detach)";
             frame.render_widget(
                 Paragraph::new(text)
@@ -205,7 +205,6 @@ fn draw_modal(frame: &mut Frame<'_>, app: &mut App, modal: Modal) {
             );
         }
         Modal::Settings => settings::draw(frame, app, area),
-        Modal::RankSort => rank::draw_sort(frame, app, area),
         Modal::SpoilerConfirm => {
             frame.render_widget(
                 Paragraph::new("Show all systems? This can reveal undiscovered save content. y/n")

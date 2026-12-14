@@ -3,6 +3,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::backend::TestBackend;
+use ratatui::buffer::{Buffer, Cell};
+use ratatui::Terminal;
 
 use crate::constants::{ColonyItem, FacilityType};
 use crate::extract::db::SystemDiscovery;
@@ -13,13 +16,35 @@ use crate::solver::{Action, Goal, Metric};
 use crate::system::System;
 use crate::tui::app::{
     filter_scope, format_system_time, group_plan_actions, solve_cache_key, App, Modal, RankCache,
-    ScopeMode, Screen, SolveMode, SolveParams,
+    ScopeMode, Screen, SolveFocus, SolveMode, SolveParams, SolveResult,
 };
 use crate::tui::config::{DiscoveryDefinition, TuiConfig};
 use crate::tui::handle_key;
 use crate::tui::jobs::{JobEvent, JobOutput};
 
 use super::support::{rich_balance, single_planet_system, PlanetBuilder};
+
+fn render(app: &mut App, width: u16) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+    terminal
+        .draw(|frame| crate::tui::screens::draw(frame, app))
+        .unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn cell_at<'a>(buffer: &'a Buffer, text: &str) -> &'a Cell {
+    let cells = buffer
+        .content()
+        .windows(text.chars().count())
+        .find(|cells| {
+            cells
+                .iter()
+                .flat_map(|c| c.symbol().chars())
+                .eq(text.chars())
+        })
+        .unwrap_or_else(|| panic!("Missing {text:?} in {buffer:?}"));
+    &cells[0]
+}
 
 fn discovery(
     name: &str,
@@ -76,7 +101,6 @@ fn tui_ctrl_c_quits_from_every_screen_and_modal() {
             None,
             Some(Modal::Help),
             Some(Modal::Settings),
-            Some(Modal::RankSort),
             Some(Modal::SpoilerConfirm),
             Some(Modal::QuitConfirm),
         ] {
@@ -317,69 +341,66 @@ fn tui_rank_rows_stale_indicator_tracks_displayed_rows() {
 }
 
 #[test]
-fn tui_rank_sort_defaults_to_score_per_planet_and_toggle_uses_total_score() {
-    let config = TuiConfig::default();
-    let mut app = App::new(config, None);
-    app.systems
-        .insert("Wide".to_string(), System::new("Wide".to_string()));
-    app.systems
-        .insert("Focused".to_string(), System::new("Focused".to_string()));
-    app.discovery = vec![
-        discovery("Wide", 4, 1, 1, false),
-        discovery("Focused", 1, 1, 1, false),
-    ];
-    app.rank_rows = vec![
-        rank_row_with_planets("Wide", 20.0, 4),
-        rank_row_with_planets("Focused", 8.0, 1),
-    ];
-
-    let visible = app.visible_rank_rows();
-    assert_eq!(visible[0].system, "Focused");
-
-    app.config.rank_by_score_per_planet = false;
-    let visible = app.visible_rank_rows();
-    assert_eq!(visible[0].system, "Wide");
+fn tui_sort_toggle_keeps_the_filtered_rank_and_saves_the_new_order() {
+    let mut app = App::new(TuiConfig::default(), None);
+    let path = temp_config_path("rank_sort");
+    app.set_config_path_for_test(path.clone());
+    app.active_screen = Screen::Rank;
+    for (name, score, planets) in [
+        ("Hidden", 99., 1),
+        ("Star A", 12., 1),
+        ("Star B", 14., 2),
+        ("Star C", 13., 3),
+    ] {
+        app.systems.insert(name.into(), System::new(name.into()));
+        app.discovery.push(discovery(name, planets, 1, 1, false));
+        app.rank_rows
+            .push(rank_row_with_planets(name, score, planets as usize));
+    }
+    app.rank_filter = "Star".into();
+    app.rank_selection = 1;
+    assert_eq!(app.visible_rank_rows()[1].system, "Star B");
+    for (expected, per_planet) in [("Star C", false), ("Star B", true)] {
+        handle_key(&mut app, KeyCode::Char('o').into());
+        assert_eq!(app.rank_selection, 1);
+        assert_eq!(app.visible_rank_rows()[1].system, expected);
+        assert_eq!(
+            TuiConfig::load(&path).0.rank_by_score_per_planet,
+            per_planet
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+    handle_key(&mut app, KeyCode::Enter.into());
+    assert_eq!(app.selected_system_name.as_deref(), Some("Star B"));
 }
 
 #[test]
-fn tui_rank_sort_picker_preserves_selection_and_cancel_restores_mode() {
-    let config = TuiConfig::default();
-    let mut app = App::new(config, None);
-    app.systems
-        .insert("Wide".to_string(), System::new("Wide".to_string()));
-    app.systems
-        .insert("Focused".to_string(), System::new("Focused".to_string()));
-    app.discovery = vec![
-        discovery("Wide", 4, 1, 1, false),
-        discovery("Focused", 1, 1, 1, false),
-    ];
-    app.rank_rows = vec![
-        rank_row_with_planets("Wide", 20.0, 4),
-        rank_row_with_planets("Focused", 8.0, 1),
-    ];
-    app.rank_selection = 0;
-
-    app.open_rank_sort_picker();
-    assert_eq!(app.modal, Some(Modal::RankSort));
-    assert_eq!(
-        app.visible_rank_rows()[app.rank_selection].system,
-        "Focused"
-    );
-
-    app.move_rank_sort_picker(1);
-    assert!(!app.config.rank_by_score_per_planet);
-    assert_eq!(
-        app.visible_rank_rows()[app.rank_selection].system,
-        "Focused"
-    );
-
-    app.cancel_rank_sort_picker();
-    assert!(app.config.rank_by_score_per_planet);
-    assert_eq!(app.modal, None);
-    assert_eq!(
-        app.visible_rank_rows()[app.rank_selection].system,
-        "Focused"
-    );
+fn tui_solve_opens_on_run_even_after_viewing_another_systems_results() {
+    let mut app = App::new(TuiConfig::default(), None);
+    app.selected_system_name = Some("First".into());
+    app.solve_params.mode = SolveMode::Goal;
+    let key = app.solve_cache_key().unwrap();
+    for mode in [SolveMode::Pareto, SolveMode::Goal, SolveMode::Maximize] {
+        app.selected_system_name = Some("Next".into());
+        app.solve_params.mode = mode;
+        app.active_screen = Screen::System;
+        app.solve_focus = SolveFocus::Results;
+        handle_key(&mut app, KeyCode::Char('s').into());
+        assert_eq!(app.active_screen, Screen::Solve);
+        handle_key(&mut app, KeyCode::Tab.into());
+        cell_at(&render(&mut app, 80), "> [Run]");
+    }
+    // A previous system's job may finish after the switch.
+    app.apply_events(vec![JobEvent::Done(JobOutput::SolveComplete {
+        key,
+        result: SolveResult::Goal(None),
+    })]);
+    assert!(app.solve_result.is_none());
+    app.selected_system_name = Some("First".into());
+    app.solve_params.mode = SolveMode::Goal;
+    handle_key(&mut app, KeyCode::Char('4').into());
+    assert!(app.solve_result.is_some());
+    cell_at(&render(&mut app, 80), "> [Run]");
 }
 
 #[test]

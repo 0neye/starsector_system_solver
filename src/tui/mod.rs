@@ -1,7 +1,7 @@
 pub mod app;
 pub mod config;
 pub mod jobs;
-mod screens;
+pub(crate) mod screens;
 
 use std::io::{self, stdout};
 use std::panic;
@@ -100,10 +100,6 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
                 }
                 _ => return,
             },
-            Modal::RankSort => {
-                screens::rank::handle_sort_key(app, code);
-                return;
-            }
             Modal::Settings => {
                 screens::settings::handle_key(app, code);
                 return;
@@ -145,14 +141,7 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
                 app.status = "open a ranked system first".to_string();
             }
         }
-        KeyCode::Char('4') => {
-            if app.systems.is_empty() {
-                app.status = "load a save's systems first".to_string();
-            } else {
-                app.active_screen = Screen::Solve;
-                app.restore_solve_cache();
-            }
-        }
+        KeyCode::Char('4') => screens::solve::open(app),
         KeyCode::Char('5') => {
             if app.plan.is_some() {
                 app.active_screen = Screen::Plan;
