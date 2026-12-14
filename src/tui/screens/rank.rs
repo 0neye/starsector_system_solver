@@ -41,10 +41,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let per_planet = Scale::new(visible.iter().map(score_per_planet));
     let per_year = Scale::new(visible.iter().map(|row| row.score_per_year));
     let income = Scale::new(visible.iter().map(|row| row.peak_income));
-    let (planets, total, planet, year) = match area.width {
-        ..=79 => ("pl.", "score", "/planet", "/year"),
-        80..=91 => ("planets", "total", "per planet", "score/year"),
-        _ => ("planets", "total score", "per planet", "score/year"),
+    let (planets, total, planet, year) = if area.width < 92 {
+        ("pl.", "score", "/planet", "/year")
+    } else {
+        ("planets", "total score", "per planet", "score/year")
     };
     // Reserve the arrow in every score heading so cycling never moves a column.
     let mut widths = [
@@ -69,13 +69,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             income.cell(row.peak_income, 0),
         ])
     });
-    let mut block = Block::default()
-        .title(header)
-        .borders(Borders::ALL)
-        .title_bottom(scale_legend());
+    let mut footer = Line::default();
     if !app.rank_filter.is_empty() || app.editing_filter {
         let caret = if app.editing_filter { "_" } else { "" };
-        block = block.title_bottom(Span::styled(
+        footer.push_span(Span::styled(
             format!(" Filter: {}{caret} ", app.rank_filter),
             Color::Cyan,
         ));
@@ -83,9 +80,15 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     app.rank_selection = app.rank_selection.min(visible.len().saturating_sub(1));
     if let Some(row) = visible.get(app.rank_selection) {
         if !app.editing_filter && Span::raw(&row.system).width() > widths[1] {
-            block = block.title_bottom(format!(" {} ", row.system));
+            footer.push_span(format!(" {} ", row.system));
         }
     }
+    let legend = scale_legend();
+    let mut block = Block::default().title(header).borders(Borders::ALL);
+    if footer.width() + legend.width() + 2 <= usize::from(area.width) {
+        block = block.title_bottom(legend);
+    }
+    block = block.title_bottom(footer);
     let mut state = TableState::default().with_selected(Some(app.rank_selection));
     let heading = |name: &'static str, mode| {
         let label = if app.config.rank_sort == mode {

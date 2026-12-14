@@ -176,17 +176,17 @@ pub fn write_csv(writer: impl std::io::Write, rows: &[RankRow], detailed: bool) 
             "planets",
             "score",
             "score_per_planet",
-            "score_per_year",
             "peak_income",
             "seconds",
+            "score_per_year",
         ])?;
     } else {
         out.write_record([
             "system",
             "score",
-            "score_per_year",
             "peak_income",
             "seconds",
+            "score_per_year",
         ])?;
     }
     for row in rows {
@@ -200,12 +200,12 @@ pub fn write_csv(writer: impl std::io::Write, rows: &[RankRow], detailed: bool) 
                 row.planet_count,
                 score,
                 format!("{:.6}", score_per_planet(row)),
-                annual,
                 peak,
                 time,
+                annual,
             ))?;
         } else {
-            out.serialize((&row.system, score, annual, peak, time))?;
+            out.serialize((&row.system, score, peak, time, annual))?;
         }
     }
     Ok(out.flush()?)

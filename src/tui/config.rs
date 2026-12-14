@@ -33,10 +33,29 @@ pub struct TuiConfig {
     pub include_industry_upgrades: bool,
     #[serde(default)]
     pub allow_parallel_builds: bool,
-    #[serde(default)]
+    #[serde(
+        default,
+        alias = "rank_by_score_per_planet",
+        deserialize_with = "read_rank_sort"
+    )]
     pub rank_sort: RankSortMode,
     pub db_path: PathBuf,
     pub starsector_dir: Option<PathBuf>,
+}
+
+// Migrate the saved two-way choice on load. Saves always write the named order.
+fn read_rank_sort<'de, D: serde::Deserializer<'de>>(input: D) -> Result<RankSortMode, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SavedOrder {
+        Mode(RankSortMode),
+        PerPlanet(bool),
+    }
+    Ok(match SavedOrder::deserialize(input)? {
+        SavedOrder::Mode(mode) => mode,
+        SavedOrder::PerPlanet(true) => RankSortMode::ScorePerPlanet,
+        SavedOrder::PerPlanet(false) => RankSortMode::TotalScore,
+    })
 }
 
 fn default_include_industry_upgrades() -> bool {

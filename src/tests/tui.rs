@@ -379,7 +379,7 @@ fn tui_sort_cycle_keeps_the_filtered_rank_and_saves_the_new_order() {
     assert_eq!(app.visible_rank_rows()[1].system, "Star B");
     for (expected, order, heading) in [
         (long_name, RankSortMode::ScorePerYear, "score/year ↓"),
-        ("Star C", RankSortMode::TotalScore, "total ↓"),
+        ("Star C", RankSortMode::TotalScore, "total score ↓"),
         ("Star B", RankSortMode::ScorePerPlanet, "per planet ↓"),
     ] {
         handle_key(&mut app, KeyCode::Char('o').into());
@@ -391,7 +391,7 @@ fn tui_sort_cycle_keeps_the_filtered_rank_and_saves_the_new_order() {
             cell_at(&narrow, "/year ↓");
             cell_at(&narrow, long_name);
         }
-        let screen = render(&mut app, 80);
+        let screen = render(&mut app, 100);
         cell_at(&screen, heading);
         let low = cell_at(&screen, "low").fg;
         let high = cell_at(&screen, "high").fg;
@@ -687,6 +687,21 @@ fn tui_config_round_trips_toml() {
 
     assert_eq!(status, None);
     assert_eq!(loaded, config);
+}
+
+#[test]
+fn tui_config_migrates_the_saved_rank_order() {
+    let mut table = toml::Table::try_from(TuiConfig::default()).unwrap();
+    table.remove("rank_sort");
+    let read = |table: &toml::Table| -> TuiConfig { table.clone().try_into().unwrap() };
+    assert_eq!(read(&table).rank_sort, RankSortMode::ScorePerPlanet);
+    for (per_planet, expected) in [
+        (false, RankSortMode::TotalScore),
+        (true, RankSortMode::ScorePerPlanet),
+    ] {
+        table.insert("rank_by_score_per_planet".into(), per_planet.into());
+        assert_eq!(read(&table).rank_sort, expected);
+    }
 }
 
 #[test]

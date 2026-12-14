@@ -127,8 +127,8 @@ sample of build orders, with a fixed amount of work for each input.
 | `--rank-scope <all\|discovered>` | Select systems before applying name filters. Defaults to `all`. |
 | `--discovery-definition <at-least-one-surveyed\|fully-surveyed>` | Choose the discovery rule. Defaults to `at-least-one-surveyed`. |
 | `--include-core-worlds` | Include core-world systems in the discovered scope. |
-| `--rank-sort <score-per-planet\|score-per-year\|total-score>` | Default to total score divided by all planets in that system, with zero for empty systems. |
-| `--rank-csv` | Write `system,score,score_per_year,peak_income,seconds` to stdout. The `score` field always holds the total. |
+| `--rank-sort <score-per-planet\|score-per-year\|total-score>` | Defaults to `score-per-planet`, which divides the total by all planets in the system and gives empty systems zero. |
+| `--rank-csv` | Write `system,score,peak_income,seconds,score_per_year` to stdout. The `score` field always holds the total. |
 
 Each system gets its own copy of the starting balance. Its colonies share
 credits, upgrades, colony items and export markets. The ranker samples all
@@ -139,9 +139,10 @@ credits to settle one, its score is zero.
 `score_per_year` uses the same winning plans and weights as the total score.
 Each plan's contribution is multiplied by `12 / max(1, elapsed months)`.
 Elapsed time includes construction, growth and waiting for funds in the
-simulation. The ranker still selects plans for income at each target. This
-rate measures development speed and does not account for credits spent
-as a return-on-investment calculation would.
+simulation. The ranker still selects plans for income at each target.
+The score includes income from existing colonies, so a developed system
+can rank highly with little new investment. The rate measures points per
+year of development, regardless of the credits spent.
 
 Use `--solve --system <NAME>` with matching resources, horizon and construction
 settings for the finalists. The default solver tries the ranker's schedules

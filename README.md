@@ -146,8 +146,9 @@ the system now on that row.
 **Score/year** favors systems that reach a high score quickly. The ranker
 divides each winning plan's contribution by its own in-game years, including
 time spent waiting for funds. A plan that contributes 300 points after two
-years adds 150 points per year. Instant plans count as one month. This
-uses the same income plans as the total score, so cycling the sort is instant.
+years adds 150 points per year. Existing colony income counts, and plans
+that finish immediately count as one month. Cycling the sort reuses the
+plans already found.
 
 Each score and peak income run from coral (low) through gold to
 mint (high) across the filtered list. Solve uses the same scale

@@ -200,7 +200,7 @@ fn draw_modal(frame: &mut Frame<'_>, app: &mut App, modal: Modal) {
             let text = "Global: 1 Saves · 2 Rank · 3 System · 4 Solve · 5 Plan · s Setup · ? Help · q Quit\n\
                         Move: j/k or arrows · Enter drill in · Esc back/close\n\
                         Rank: r rank · o cycle sort · u scope · / filter · x export CSV\n\
-                        Score/year uses each plan's in-game build time.\n\
+                        Score/year = plan points ÷ in-game years\n\
                         System: / jump to system · s solve this system · S setup\n\
                         Solve: Enter on [Run] or R to run · m mode · Tab results · p plan\n\
                         Jobs: x cancels rank/solve (extract/load detach)";
