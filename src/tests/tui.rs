@@ -357,16 +357,18 @@ fn tui_sort_toggle_keeps_the_filtered_rank_and_saves_the_new_order() {
     let path = temp_config_path("rank_sort");
     app.set_config_path_for_test(path.clone());
     app.active_screen = Screen::Rank;
-    for (name, score, planets) in [
-        ("Hidden", 99., 1),
-        ("Star A", 12., 1),
-        ("Star B", 14., 2),
-        ("Star C", 13., 3),
+    for (name, score, planets, peak_income) in [
+        ("Hidden", 99., 99, 999_999.),
+        ("Star A", 12., 11, 240_000.),
+        ("Star B", 14., 22, 90_000.),
+        ("Star C", 13., 33, 180_000.),
     ] {
         app.systems.insert(name.into(), System::new(name.into()));
         app.discovery.push(discovery(name, planets, 1, 1, false));
-        app.rank_rows
-            .push(rank_row_with_planets(name, score, planets as usize));
+        app.rank_rows.push(RankRow {
+            peak_income,
+            ..rank_row_with_planets(name, score, planets as usize)
+        });
     }
     app.rank_filter = "Star".into();
     app.rank_selection = 1;
@@ -387,8 +389,15 @@ fn tui_sort_toggle_keeps_the_filtered_rank_and_saves_the_new_order() {
         let low = cell_at(&screen, "low").fg;
         let high = cell_at(&screen, "high").fg;
         assert_ne!(high, low);
-        assert_eq!(cell_at(&screen, "14.0").fg, high);
-        assert_eq!(cell_at(&screen, "4.3").fg, low);
+        for (lo, hi) in [
+            ("11", "33"),
+            ("12.0", "14.0"),
+            ("0.4", "1.1"),
+            ("90000", "240000"),
+        ] {
+            assert_eq!(cell_at(&screen, lo).fg, low);
+            assert_eq!(cell_at(&screen, hi).fg, high);
+        }
         assert!(![low, high].contains(&cell_at(&screen, "13.0").fg));
     }
     std::fs::remove_file(path).unwrap();

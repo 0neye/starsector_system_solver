@@ -41,18 +41,19 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             format!("{} rows", visible.len())
         }
     );
+    let planets = Scale::new(visible.iter().map(|row| row.planet_count as f64));
     let total_scores = Scale::new(visible.iter().map(|row| row.score));
     let per_planet = Scale::new(visible.iter().map(score_per_planet));
+    let income = Scale::new(visible.iter().map(|row| row.peak_income));
     let compact = area.width < 86;
     let rows = visible.iter().enumerate().map(|(idx, row)| {
         Row::new(vec![
             Cell::from((idx + 1).to_string()),
             Cell::from(row.system.as_str()),
-            Cell::from(Line::from(row.planet_count.to_string()).right_aligned()),
+            planets.cell(row.planet_count as f64, 0),
             total_scores.cell(row.score, 1),
             per_planet.cell(score_per_planet(row), 1),
-            Cell::from(Line::from(format!("{:.0}", row.peak_income)).right_aligned()),
-            Cell::from(Line::from(format!("{:.1}ms", 1000.0 * row.seconds)).right_aligned()),
+            income.cell(row.peak_income, 0),
         ])
     });
     let mut block = Block::default()
@@ -90,8 +91,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             Constraint::Length(7),
             Constraint::Length(if compact { 8 } else { 13 }),
             Constraint::Length(12),
-            Constraint::Length(if compact { 8 } else { 11 }),
-            Constraint::Length(if area.width < 80 { 0 } else { 8 }),
+            Constraint::Length(11),
         ],
     )
     .header(Row::new([
@@ -100,8 +100,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         Line::from("planets").right_aligned(),
         heading(if compact { "total" } else { "total score" }, !by_planet),
         heading("per planet", by_planet),
-        Line::from(if compact { "peak" } else { "peak income" }).right_aligned(),
-        Line::from("time").right_aligned(),
+        Line::from("peak income").right_aligned(),
     ]))
     .block(block)
     .row_highlight_style(colored_selection())

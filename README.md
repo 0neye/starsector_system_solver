@@ -143,10 +143,10 @@ The arrow marks the sorted column. The cursor stays on the same rank, so you
 can compare the top choices without scrolling back. Press Enter to inspect
 the system now on that row.
 
-The two score columns each run from coral (low) through gold to mint (high)
-across the filtered list. Solve uses the same scale separately for income,
-stability and defense across all frontier points. A column with no variation
-stays neutral.
+Planet count, both scores and peak income each run from coral (low) through
+gold to mint (high) across the filtered list. Solve uses the same scale
+separately for income, stability and defense across all frontier points.
+A column with no variation stays neutral.
 
 From a system, press `s` then Enter to run the solver. Press Tab to select
 a result and Enter to open its plan. Actions are colored by type. Space
