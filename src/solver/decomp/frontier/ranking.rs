@@ -792,7 +792,7 @@ pub(super) fn schedule(mut sites: Vec<Site>, initial: &State, clock: &Scheduler)
     }
 
     let per_site = if clock.horizon < LONG_HORIZON {
-        60
+        45
     } else if clock.horizon < SETTLED_HORIZON {
         36
     } else {
@@ -840,6 +840,42 @@ pub(super) fn schedule(mut sites: Vec<Site>, initial: &State, clock: &Scheduler)
             defend: !c.defend,
             ..c
         });
+        // With only a few builds per site, spend part of the search on
+        // direct substitutions for early income, growth and safety.
+        if clock.horizon < LONG_HORIZON {
+            for f in [
+                OrbitalStation,
+                Mining,
+                Megaport,
+                GroundDefenses,
+                PatrolHQ,
+                Refining,
+            ] {
+                change(Colony {
+                    build: c.build ^ bit(f),
+                    ..c
+                });
+            }
+            if balance.alpha_cores() > 0 {
+                change(Colony { cores: ADMIN, ..c });
+                if clock.settings.include_industry_upgrades {
+                    change(Colony {
+                        cores: bit(Spaceport),
+                        ..c
+                    });
+                }
+            }
+            if clock.settings.include_industry_upgrades
+                && balance.story_points() >= improvement_story_point_cost(0)
+            {
+                for f in [Population, Spaceport, OrbitalStation] {
+                    change(Colony {
+                        improve: bit(f),
+                        ..c
+                    });
+                }
+            }
+        }
     });
     bank
 }
