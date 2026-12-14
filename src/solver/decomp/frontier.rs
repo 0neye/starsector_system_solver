@@ -768,6 +768,9 @@ pub(crate) fn search(
     let mut rng = Rng::new(0x5EED_C0DE_1234_9ABC);
     let mut templates = Archive::default();
     let mut schedules = Archive::default();
+    // Rank with the original site menus and projection caches. Keep the
+    // two proposal streams independent so neither displaces the other's seeds.
+    let rank_sites = sites.clone();
     let seeds = scheduler.seeds(&mut sites, balance, &mut templates, &mut rng);
     progress::emit(SolverPhase::ScoringSeeds);
     scheduler.batch(&mut schedules, seeds, &initial);
@@ -775,6 +778,7 @@ pub(crate) fn search(
         return Vec::new();
     }
     progress::emit(SolverPhase::Evolving);
+    let ranked = ranking::schedule(rank_sites, &initial, &scheduler);
     let projected_fully = projection::improve(
         &mut sites,
         &mut templates,
@@ -855,6 +859,9 @@ pub(crate) fn search(
         let mix = projection::regroup(&templates, &mut sites, balance, start, deadline);
         scheduler.reserve_funds = false;
         scheduler.batch(&mut best, mix, &initial);
+    }
+    for entry in ranked.winners() {
+        best.keep(entry.clone());
     }
     progress::emit(SolverPhase::Replaying);
     best.points(&initial, settings)

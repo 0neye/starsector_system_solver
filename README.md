@@ -133,8 +133,9 @@ industries see diminishing returns. See [`CLAUDE.md`](CLAUDE.md) for details.
 
 Ranking uses the same market, construction rules and score as a full solve.
 It tries a smaller, repeatable sample of build orders and runs systems in
-parallel. Use the same starting balance and horizon in both commands. In the
-TUI, press `r` to rank and `o` to change the sort order.
+parallel. The full solver also tries these schedules, so use the same starting
+balance and horizon in both commands. In the TUI, press `r` to rank and `o` to
+change the sort order.
 
 ## Development
 

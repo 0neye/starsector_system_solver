@@ -724,7 +724,9 @@ fn openings(sites: &[Site], mut test: impl FnMut(Plan)) {
     }
 }
 
-fn schedule(sites: &mut [Site], initial: &State, clock: &Scheduler, rng: &mut Rng) -> Archive {
+pub(super) fn schedule(mut sites: Vec<Site>, initial: &State, clock: &Scheduler) -> Archive {
+    let sites = sites.as_mut_slice();
+    let rng = &mut Rng::new(0x5EED_C0DE_1234_9ABC);
     let balance = initial.balance();
     let (mut estimates, mut offers) = portfolios(sites, balance, clock, rng);
     let mut bank = Archive::default();
@@ -858,7 +860,7 @@ pub(crate) fn estimate(
     }
     let start = Instant::now();
     let deadline = Duration::MAX;
-    let mut sites = ordered_sites(&system, balance, start, deadline);
+    let sites = ordered_sites(&system, balance, start, deadline);
     if sites.is_empty() {
         return (0., 0.);
     }
@@ -872,8 +874,7 @@ pub(crate) fn estimate(
         start,
         deadline,
     };
-    let mut rng = Rng::new(0x5EED_C0DE_1234_9ABC);
-    let winners = schedule(&mut sites, &initial, &clock, &mut rng);
+    let winners = schedule(sites, &initial, &clock);
     if clock.stopped() {
         return (0., 0.);
     }

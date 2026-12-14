@@ -126,8 +126,10 @@ other exporters in the system. A dynamic program combines layouts at each
 safety floor, counting only settled colonies in averages. The scheduler
 tests the most promising combinations on the actual balance and horizon.
 If funding or build time falls short it tries cheaper layouts and revised
-queues. Only simulated outcomes enter `assemble_solve`. Systems run in
-parallel with deterministic work per system, independent of `--time-limit`.
+queues. Only simulated outcomes enter `assemble_solve`. The full Pareto
+solver also runs this sample within its deadline and merges the winners
+by target before replay. Ranking runs systems in parallel with deterministic
+work per system, independent of `--time-limit`.
 Keep CSV and callback ordering reproducible across worker counts.
 
 Explicit `SYSTEM_SOLVER_PLAN=climb` comparisons and the greedy and late

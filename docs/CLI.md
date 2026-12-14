@@ -137,8 +137,10 @@ counts. If a system has no existing colony and you have fewer than 125,000
 credits to settle one, its score is zero.
 
 Use `--solve --system <NAME>` with matching resources, horizon and construction
-settings for the finalists. Short horizons and tight budgets make the order
-of purchases especially important. The TUI seeds resources from the save,
+settings for the finalists. The default solver tries the ranker's schedules
+within its time budget and keeps the best income found for each target.
+Short horizons and tight budgets make the order of purchases especially
+important. The TUI seeds resources from the save,
 while the CLI uses its flag defaults. CSV times are per system and overlap
 because systems run in parallel.
 

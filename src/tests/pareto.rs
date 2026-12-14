@@ -62,14 +62,38 @@ fn check_replay(start: &State, settings: SolverSettings, horizon: i32, point: &P
     assert!(achieved >= point.floor);
 }
 
-#[test]
-fn shared_frontier_replays_and_reuses_tighter_floors() {
-    let systems = crate::parser::load_game_data(
+fn fixtures() -> std::collections::HashMap<String, crate::System> {
+    crate::parser::load_game_data(
         "src/tests/fixtures/Planets.csv",
         "src/tests/fixtures/Systems.csv",
         "src/tests/fixtures/Infrastructure.csv",
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn a_full_solve_recovers_the_ranked_peak() {
+    // These producers compete for the same markets. The independent
+    // schedule search alone can miss the ranker's higher-income plan.
+    let systems = fixtures();
+    let mut system = crate::System::new("Combined".into());
+    for name in ["Mia Bravos", "Aster Crown", "Naraka Verge"] {
+        for planet in systems[name].planets().values() {
+            system.add_planet(planet.clone());
+        }
+    }
+    let settings = SolverSettings::default();
+    let balance = Balance::new(5_000_000., 5, 1);
+    let (_, peak) = crate::solver::estimate_rank(system.clone(), &balance, 120, settings);
+    let start = State::new(balance, system);
+    let points = search(&start, settings, 120);
+    assert!(peak > 680_000.);
+    assert!(points.iter().any(|p| p.income >= peak));
+}
+
+#[test]
+fn shared_frontier_replays_and_reuses_tighter_floors() {
+    let systems = fixtures();
     let mut balance = Balance::new(5_000_000.0, 5, 1);
     for item in [
         ColonyItem::PristineNanoforge,
