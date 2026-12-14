@@ -11,6 +11,9 @@ type Rank = (f64, f64, i32, i32);
 const ROLES: usize = 3;
 const PARENTS: usize = 14;
 const TRIALS: usize = 48;
+// Rounds without progress before giving up. Getting from one good queue to
+// a better one can take several changes at once, and rounds are cheap.
+const STALL: usize = 1000;
 
 #[derive(Clone, Copy)]
 struct Target {
@@ -515,6 +518,7 @@ impl Search<'_> {
                 for b in producers.clone() {
                     let mut c = Colony {
                         active: true,
+                        hazard_pay: site.starter.hazard_pay,
                         build: bit(a) | bit(b) | bit(F::PatrolHQ),
                         improve: bit(F::GroundDefenses),
                         cores: bit(F::GroundDefenses),
@@ -629,7 +633,7 @@ impl Search<'_> {
     fn evolve(&mut self, sites: &[Site], rng: &mut Rng) {
         let mut seen = FxHashSet::default();
         let mut stall = 0;
-        for round in 0..500 {
+        for round in 0..3 * STALL {
             if self.scheduler.stopped() {
                 break;
             }
@@ -637,7 +641,7 @@ impl Search<'_> {
                 stall = 0;
                 seen.clear();
             }
-            if self.scheduler.horizon < 0 || self.parents.leaders[0].is_empty() || stall >= 85 {
+            if self.scheduler.horizon < 0 || self.parents.leaders[0].is_empty() || stall >= STALL {
                 break;
             }
             self.scheduler.reserve_funds = round % 3 == 1;
@@ -788,7 +792,7 @@ pub(in crate::solver::decomp) fn search(
     let can_develop = balance.credits() >= COLONIZE_COST
         || state.system().planets().values().any(Planet::has_colony);
     let mut sites = if can_develop && (winner.is_none() || target.metric.is_some()) {
-        ordered_sites(state.system(), balance, start, deadline)
+        ordered_sites(state.system(), balance, horizon, start, deadline)
     } else {
         Vec::new()
     };

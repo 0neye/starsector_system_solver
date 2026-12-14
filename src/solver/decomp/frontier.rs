@@ -291,6 +291,7 @@ const GROUND: [F; 2] = [F::GroundDefenses, F::HeavyBatteries];
 struct Colony {
     active: bool,
     free_port: bool,
+    hazard_pay: bool,
     build: u32,
     improve: u32,
     cores: u32,
@@ -568,7 +569,7 @@ fn mutate(plan: &mut [Colony], sites: &[Site], rng: &mut Rng, schedule: bool) {
         }
         return;
     }
-    match rng.below(if schedule { 25 } else { 17 }) {
+    match rng.below(if schedule { 26 } else { 18 }) {
         0 if !site.mandatory => *c = Colony::default(),
         1 => c.free_port = !c.free_port,
         2 => c.build ^= bit(F::Waystation),
@@ -594,9 +595,10 @@ fn mutate(plan: &mut [Colony], sites: &[Site], rng: &mut Rng, schedule: bool) {
             }
         }
         13 if !site.items.is_empty() => c.items = if rng.flip() { 0 } else { site.item_mask() },
-        23 | 24 => c.rush = !c.rush,
-        21 | 22 => c.defend = !c.defend,
-        17..=20 => {
+        14 => c.hazard_pay = !c.hazard_pay,
+        24 | 25 => c.rush = !c.rush,
+        22 | 23 => c.defend = !c.defend,
+        18..=21 => {
             let actions: Vec<_> = build_order(*c).collect();
             if actions.is_empty() || rng.below(5) == 0 {
                 c.first = [None; 3];
@@ -649,6 +651,7 @@ fn offspring<const SCHEDULE: bool>(
 fn ordered_sites(
     system: &System,
     balance: &Balance,
+    horizon: i32,
     start: Instant,
     deadline: Duration,
 ) -> Vec<Site> {
@@ -659,7 +662,7 @@ fn ordered_sites(
         if should_stop(start, deadline) {
             return Vec::new();
         }
-        let mut site = Site::new(planet, balance);
+        let mut site = Site::new(planet, balance, horizon);
         order.push((site.standalone(site.starter), site));
     }
     // Profitable colonies tend to finance expansion. The scheduler can
@@ -752,7 +755,7 @@ pub(crate) fn search(
         schedules.insert(Vec::new(), eval);
         return schedules.points(&initial, settings);
     }
-    let mut sites = ordered_sites(system, balance, start, deadline);
+    let mut sites = ordered_sites(system, balance, horizon, start, deadline);
     if sites.is_empty() {
         return Vec::new();
     }

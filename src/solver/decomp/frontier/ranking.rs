@@ -11,6 +11,10 @@ use F::*;
 // of serial builds matters as much as eventual income.
 const SETTLED_HORIZON: i32 = 2 * LONG_HORIZON;
 
+// Slow growth decides when each industry slot opens, so schedules need more
+// samples than the settled layouts would suggest.
+const TRIALS_PER_SITE: usize = 80;
+
 // Sites are ordered by standalone income. Compare spreading the cheap first
 // improvement across sites with investing several upgrades in the same exporter.
 fn invest(sites: &[Site], balance: &Balance, settings: SolverSettings, concentrate: bool) -> Plan {
@@ -153,14 +157,14 @@ fn industries(
         }
         c = best.colony;
     }
-    for f in [Waystation, Megaport] {
-        let trial = price(
-            site,
-            Colony {
-                build: c.build & !bit(f),
-                ..c
-            },
-        );
+    for toggle in [
+        |c: &mut Colony| c.build &= !bit(Waystation),
+        |c: &mut Colony| c.build &= !bit(Megaport),
+        |c: &mut Colony| c.hazard_pay = !c.hazard_pay,
+    ] {
+        let mut trial = c;
+        toggle(&mut trial);
+        let trial = price(site, trial);
         if trial.gain > best.gain {
             best = trial;
             c = trial.colony;
@@ -696,6 +700,7 @@ fn openings(sites: &[Site], mut test: impl FnMut(Plan)) {
             p[k] = Colony {
                 active: true,
                 free_port,
+                hazard_pay: site.starter.hazard_pay,
                 rush: true,
                 build: site.starter.build
                     & (producers | bit(Megaport) | bit(OrbitalStation) | bit(LightIndustry)),
@@ -791,14 +796,7 @@ pub(super) fn schedule(mut sites: Vec<Site>, initial: &State, clock: &Scheduler)
         }
     }
 
-    let per_site = if clock.horizon < LONG_HORIZON {
-        45
-    } else if clock.horizon < SETTLED_HORIZON {
-        36
-    } else {
-        20
-    };
-    for i in 0..per_site * (sites.len() + 2) {
+    for i in 0..TRIALS_PER_SITE * (sites.len() + 2) {
         if clock.stopped() || bank.elites[UNCONSTRAINED].is_empty() {
             return bank;
         }
@@ -833,6 +831,10 @@ pub(super) fn schedule(mut sites: Vec<Site>, initial: &State, clock: &Scheduler)
         }
         change(Colony {
             free_port: !c.free_port,
+            ..c
+        });
+        change(Colony {
+            hazard_pay: !c.hazard_pay,
             ..c
         });
         change(Colony { rush: !c.rush, ..c });
@@ -896,7 +898,7 @@ pub(crate) fn estimate(
     }
     let start = Instant::now();
     let deadline = Duration::MAX;
-    let sites = ordered_sites(&system, balance, start, deadline);
+    let sites = ordered_sites(&system, balance, horizon, start, deadline);
     if sites.is_empty() {
         return ParetoSolve::default();
     }

@@ -148,6 +148,27 @@ in `solver/decomp.rs`.
 | `constants.rs` | `FACILITY_DATA`, etc. | `lazy_static!` game data maps |
 | `parser/mod.rs` | — | `load_game_data_from_db()` (primary) + `load_game_data()` CSV fallback |
 
+### Growth and hazard pay
+
+Colony rules follow the 0.98.5a Java API (`CoreImmigrationPluginImpl` for
+growth). Sizes 3, 4 and 5 need 300, 600 and 1,200 points, with one point
+per 10% accessibility and a hazard penalty that rises with size. A colony
+also gains 2 points per size that the system's largest player colony has
+over it, so `advance_month` takes that size from the system. Growth never
+shrinks a colony. Many never reach size 6 (the cap) within a 120-month
+horizon, so `Planet::project_growth` estimates how far a settled layout gets.
+Counting the whole horizon keeps that estimate from running low, which matters
+because the search stops once a schedule matches it.
+
+Hazard pay costs 1,000 credits per growth point it provides, included in
+`PlanetEconomy::upkeep`. Whether to pay is a choice per colony in every plan.
+
+### Upgrades
+
+An upgrade leaves the old tier working, with its upkeep, core, improvement
+and item effects, until construction ends. `Facility::working` picks the tier
+whose data applies. Undoing an upgrade restores the stored old tier.
+
 ### Market-share economy invariant
 
 Commodity export income is computed at **system scope**: all player producers

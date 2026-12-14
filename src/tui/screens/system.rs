@@ -204,7 +204,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         .map(|planet| {
             let row = &planet.row;
             let access = row.accessibility_percent
-                .map(|v| Span::styled(format!("{v:.0}%"), gradient((v / 100.).clamp(0., 1.))))
+                .map(|v| Span::styled(format!("{v:.0}%"), gradient((v / 100. + 0.5).clamp(0., 1.))))
                 .unwrap_or_else(|| Span::raw("-"));
             let infrastructure = detail.infrastructure.iter()
                 .map(|r| r.infrastructure_type.as_str())

@@ -6,9 +6,10 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use csv::WriterBuilder;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::extract::gamedata::GameData;
+use crate::extract::mapping::{ACCESSIBILITY_BASE, ACCESSIBILITY_PER_LY, ACCESSIBILITY_VERSION};
 use crate::extract::model::{MappedOutput, MappedSystem, PlayerBalance, SaveInfo};
 use crate::extract::{ExtractError, Result};
 
@@ -80,7 +81,7 @@ impl Db {
                 fs::create_dir_all(parent)?;
             }
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.execute_batch(
             r#"
             PRAGMA foreign_keys = ON;
@@ -182,6 +183,22 @@ impl Db {
             CREATE INDEX IF NOT EXISTS idx_systems_display_name ON systems(display_name);
             "#,
         )?;
+        // Derive accessibility again if an older rule stored it, so that
+        // existing extractions keep working.
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version < ACCESSIBILITY_VERSION {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                r#"
+                UPDATE planets SET accessibility_percent = round(?1 - ?2 * s.dist_from_com_ly)
+                FROM systems s
+                WHERE s.id = planets.system_id AND s.dist_from_com_ly IS NOT NULL
+                "#,
+                params![ACCESSIBILITY_BASE, ACCESSIBILITY_PER_LY],
+            )?;
+            tx.pragma_update(None, "user_version", ACCESSIBILITY_VERSION)?;
+            tx.commit()?;
+        }
         Ok(Self { conn })
     }
 
@@ -1110,6 +1127,43 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("system_solver_db_{name}_{unique}.sqlite"))
+    }
+
+    #[test]
+    fn reopening_an_old_database_corrects_accessibility_once() {
+        let path = temp_db_path("accessibility");
+        let save = SaveInfo {
+            dir_name: "save_alpha".to_string(),
+            path: std::path::PathBuf::from("/tmp/save_alpha"),
+            character_name: "Alpha".to_string(),
+            save_date: "2026-06-09 00:00:00.000 UTC".to_string(),
+            game_version: "0.98a".to_string(),
+            character_level: 15,
+            compressed: false,
+            modified: SystemTime::now(),
+        };
+        let mut output = sample_output();
+        output.systems[0].system.dist_from_com_ly = Some(40.);
+        let accessibility = |db: &Db| -> f64 {
+            db.conn
+                .query_row("SELECT accessibility_percent FROM planets", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        let mut db = Db::open(&path).unwrap();
+        db.write_extraction(&save, &sample_game_data(), &output)
+            .unwrap();
+        // A current database keeps what the extraction stored.
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(accessibility(&db), 99.);
+        db.conn.execute_batch("PRAGMA user_version = 0").unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(accessibility(&db), -30.);
+        drop(db);
+        let _ = fs::remove_file(path);
     }
 
     #[test]

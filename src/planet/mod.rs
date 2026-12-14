@@ -23,6 +23,21 @@ pub use facility::Facility;
 use rustc_hash::FxHashSet;
 use rustc_hash::FxHasher;
 
+/// Player colonies stop growing at this size.
+const MAX_COLONY_SIZE: u32 = 6;
+const HAZARD_PAY_EXTRA_GROWTH: f64 = 5.0;
+/// Monthly cost of each growth point that hazard pay provides.
+const HAZARD_PAY_CREDITS_PER_POINT: f64 = 1_000.0;
+
+/// Points a colony of `size` must gain to reach the next size. Every size
+/// takes twice as long as the one before.
+fn growth_needed(size: u32) -> f64 {
+    300.0 * f64::from(1u32 << size.saturating_sub(3))
+}
+
+/// Free port bonuses and penalties reach their final values after a year.
+const FREE_PORT_MATURE_DAYS: u32 = 365;
+
 /// The facilities `facility_type` (transitively) upgrades from, nearest first.
 ///
 /// Only *facility* requirements are followed (deposit/property requirements such
@@ -82,7 +97,8 @@ impl PlanetPropertyCache {
             organics: properties.get("organics").copied(),
             farmland: properties.get("farmland").copied(),
             water: properties.get("water").copied().unwrap_or(0.0) > 0.0,
-            habitable: properties.get("habitable").is_some(),
+            // Loaded planets always have this column, with 0 for false.
+            habitable: properties.get("habitable").is_some_and(|&v| v > 0.0),
             accessibility_percent: properties
                 .get("accessibility percent")
                 .copied()
@@ -133,7 +149,7 @@ pub struct Planet {
     hazard_rating: f64,
     is_free_port: bool,
     size: u32,
-    growth_progress: f64, // % Progress towards next size 0 to 100
+    growth_progress: f64, // Points towards the next size, see `growth_needed`
     free_port_days: u32,  // Days since becoming a free port
     has_hazard_pay: bool,
     has_decivilized: bool,
@@ -146,9 +162,9 @@ pub struct Planet {
     /// (and `get_facility_mut` invalidates pessimistically, since the caller may
     /// mutate the facility). Excluded from `Hash`/`PartialEq`.
     income_cache: RefCell<Option<PlanetEconomy>>,
-    /// Growth with no external migration bonus stays fixed between the
-    /// same size, building and free-port events as the economy.
-    local_growth: Cell<Option<i32>>,
+    /// Growth without the free port and larger neighbor bonuses. It stays
+    /// fixed between the same events as the economy.
+    local_growth: Cell<Option<f64>>,
 }
 
 /// Per-planet economy inputs for the system-scope market-share income model.
@@ -265,7 +281,7 @@ impl Planet {
             hazard_rating,
             is_free_port: false,
             size,
-            growth_progress: 0.0, // Progress towards next size 0 to 100
+            growth_progress: 0.0,
             free_port_days: 0,
             has_hazard_pay: false,
             has_decivilized: false,
@@ -315,12 +331,8 @@ impl Planet {
         let mut highest_income_mult: f64 = 1.0;
         let accessibility = self.calculate_accessibility();
         for facility in &self.facilities {
-            direct_income += facility.collect_export_production(
-                self.size,
-                self,
-                accessibility,
-                &mut production_units,
-            );
+            direct_income +=
+                facility.collect_export_production(self.size, self, &mut production_units);
             highest_income_mult = highest_income_mult.max(facility.calculate_income_multiplier());
         }
 
@@ -430,9 +442,25 @@ impl Planet {
         // Check if this is an upgrade by looking at requirements
         if let Some(reqs) = FACILITY_REQUIREMENTS.get(&facility_type) {
             for previous in &reqs.facilities {
-                if let Some(fac) = self.get_facility_mut(*previous) {
-                    return fac.swap_raw(facility_type, false).is_some();
+                let Some(fac) = self
+                    .facilities
+                    .iter_mut()
+                    .find(|f| f.facility_type() == previous)
+                else {
+                    continue;
+                };
+                let before = fac.working_type();
+                if !fac.upgrade_to(facility_type) {
+                    return false;
                 }
+                let unchanged = before.is_some() && fac.working_type() == before;
+                // The old tier keeps its effects for now, but a structure
+                // can already count as an industry.
+                self.local_growth.set(None);
+                if !unchanged {
+                    self.invalidate_income_cache();
+                }
+                return true;
             }
         }
 
@@ -445,8 +473,7 @@ impl Planet {
 
         // Only upkeep starts before completion. Appending it in facility
         // order is the same floating-point sum as compute_total_upkeep.
-        // Upgrades above replace an operational facility and invalidate via
-        // get_facility_mut. Growth can depend on the presence of a port.
+        // Growth depends on the number of industries, finished or not.
         if self.has_colony && new_facility.remaining_build_days() > 0 {
             self.local_growth.set(None);
             if let Some(economy) = self.income_cache.get_mut() {
@@ -466,15 +493,11 @@ impl Planet {
         }
         self.invalidate_income_cache();
 
-        if let Some(reqs) = FACILITY_REQUIREMENTS.get(&facility_type) {
-            for down_type in &reqs.facilities {
-                let down_type = *down_type;
-                if let Some(fac) = self.get_facility_mut(facility_type) {
-                    if fac.swap_raw(down_type, true).is_some() {
-                        return true;
-                    }
-                }
-            }
+        if self
+            .get_facility_mut(facility_type)
+            .is_some_and(Facility::undo_upgrade)
+        {
+            return true;
         }
 
         self.facilities
@@ -497,11 +520,12 @@ impl Planet {
             return 0.0;
         }
 
-        let upkeep = self
-            .facilities
-            .iter()
-            .map(|facility| facility.calculate_upkeep(self.hazard_rating, self.size))
-            .sum();
+        // Hazard pay comes first so that `add_facility` can append the upkeep
+        // of a new site and still match this sum exactly.
+        let upkeep = self.facilities.iter().fold(
+            self.hazard_pay_points() * HAZARD_PAY_CREDITS_PER_POINT,
+            |total, facility| total + facility.calculate_upkeep(self.hazard_rating, self.size),
+        );
 
         if upkeep < 0.0 {
             panic!("Upkeep is negative for {}: {}", self.name, upkeep);
@@ -544,10 +568,10 @@ impl Planet {
         if self.is_free_port {
             // increases to +25% over a year
             // we're doing it in chunks (not perfectly accurate) so we can cache things later
-            accessibility += match self.free_port_days / 30 {
+            accessibility += match self.current_free_port_bucket() {
                 //self.free_port_days as f64 / 365.0 * 0.25;
-                0..=6 => 8.33,
-                7..=11 => 16.66,
+                0 => 8.33,
+                1 => 16.66,
                 _ => 25.0,
             }
         }
@@ -558,6 +582,12 @@ impl Planet {
     /// Set the free port status of this planet
     pub fn set_free_port(&mut self, is_free_port: bool) {
         self.is_free_port = is_free_port;
+        self.invalidate_income_cache();
+    }
+
+    /// Skip ahead to the final bonuses and penalties of a free port.
+    pub(crate) fn mature_free_port(&mut self) {
+        self.free_port_days = self.free_port_days.max(FREE_PORT_MATURE_DAYS);
         self.invalidate_income_cache();
     }
 
@@ -574,6 +604,11 @@ impl Planet {
     /// Check if this planet has hazard pay
     pub fn has_hazard_pay(&self) -> bool {
         self.has_hazard_pay
+    }
+
+    /// The game turns hazard pay off at the maximum size.
+    pub(crate) fn can_start_hazard_pay(&self) -> bool {
+        self.has_colony && !self.has_hazard_pay && self.size < MAX_COLONY_SIZE
     }
 
     /// Set the hazard pay status of this planet
@@ -623,9 +658,9 @@ impl Planet {
         // Subtract freeport penalty
         if self.is_free_port {
             // Starts at -1 and goes to -3 over a year
-            let penalty = match self.free_port_days / 30 {
-                0..=6 => 1,
-                7..=11 => 2,
+            let penalty = match self.current_free_port_bucket() {
+                0 => 1,
+                1 => 2,
                 _ => 3,
             };
             total -= penalty;
@@ -659,16 +694,11 @@ impl Planet {
         // Penalty for low stability
         strength *= 0.25 + stability as f64 * 0.075;
 
-        // Sum up all defense multiplier bonuses and apply them once
-        let mut total_defense_bonus = 1.0;
+        // Bonuses multiply each other, including the administrator's.
         for facility in &self.facilities {
-            total_defense_bonus += facility.calculate_defense_multiplier() - 1.0;
+            strength *= facility.calculate_defense_multiplier();
         }
-
-        // Apply the total defense bonus
-        strength *= total_defense_bonus;
-
-        strength
+        strength * (1.0 + self.admin.bonuses().defense)
     }
 
     /// Get the growth progress of this planet
@@ -739,201 +769,130 @@ impl Planet {
             .count() as u32
     }
 
-    /// Update the growth of this planet
-    pub fn update_growth(&mut self, days: i32, larger_friendly_colonies: Option<&[(String, u32)]>) {
-        const MAX_SIZE: u32 = 6;
-        const MIN_SIZE: u32 = 3;
-
-        // Don't grow under minimum
-        if self.size <= MIN_SIZE && days < 0 && self.growth_progress <= 0.0 {
+    /// Add one month of growth. `largest` is the size of the largest
+    /// friendly colony in the system.
+    fn grow(&mut self, largest: u32) {
+        if self.size >= MAX_COLONY_SIZE {
             return;
         }
-        let old_size = self.size;
-        let is_undoing = days < 0;
-        let mut remaining_days = days.abs() as u32;
-        let mut growth_points = self.calculate_growth_points(larger_friendly_colonies);
-        // println!("Days: {} - Growth points: {} - Growth progress: {}", days, growth_points, self.growth_progress);
-
-        // First calculate size changes
-        loop {
-            let days_to_size_change = if is_undoing {
-                self.days_from_last_size_change(Some(growth_points))
-            } else {
-                self.days_till_next_size(Some(growth_points), larger_friendly_colonies)
-            };
-
-            // break if not applicable
-            if days_to_size_change.is_none() || days_to_size_change.unwrap() > remaining_days {
-                break;
-            }
-
-            let days_to_size_change = days_to_size_change.unwrap();
-
-            remaining_days = remaining_days.saturating_sub(days_to_size_change);
-
-            if is_undoing && self.size > MIN_SIZE {
-                self.size = self.size.saturating_sub(1);
-                growth_points = self.compute_growth_points(larger_friendly_colonies);
-                self.growth_progress = 100.0;
-            } else if self.size < MAX_SIZE {
-                self.size = self.size.saturating_add(1);
-                growth_points = self.compute_growth_points(larger_friendly_colonies);
+        // The game never lets a colony drop below its current size, so
+        // negative growth can only erase progress towards the next one.
+        let progress = self.growth_progress + self.calculate_growth_points(largest);
+        self.growth_progress = progress.max(0.0);
+        let needed = growth_needed(self.size);
+        if self.growth_progress >= needed {
+            self.growth_progress -= needed;
+            self.size += 1;
+            if self.size == MAX_COLONY_SIZE {
                 self.growth_progress = 0.0;
             }
         }
+    }
 
-        // Then update growth progress for the remaining days
-        // If at max size, will still increase growth, purely for reversability
-        let growth_per_day = growth_points as f64 / 30.0;
-        let growth = remaining_days as f64 * growth_per_day;
-        if is_undoing {
-            self.growth_progress -= growth;
-        } else {
-            self.growth_progress += growth;
-        }
-
-        // Update size in the off chance we missed a change
-        // TODO: rewrite function to only have to do this once
-        if self.growth_progress >= 100.0 && self.size < MAX_SIZE {
-            self.size = self.size.saturating_add(1);
-            self.growth_progress = self.growth_progress - 100.0;
-        } else if self.growth_progress < 0.0 && self.size > MIN_SIZE {
-            self.size = self.size.saturating_sub(1);
-            self.growth_progress = 100.0 + self.growth_progress;
-        }
-
-        // Round growth progress to make reversable
-        self.growth_progress = self.growth_progress.round();
-        if self.size != old_size {
+    /// Estimate the size this colony reaches in `months` as it is now,
+    /// without help from a larger neighbor.
+    pub(crate) fn project_growth(&mut self, mut months: f64) {
+        while self.has_colony && self.size < MAX_COLONY_SIZE {
+            let points = self.calculate_growth_points(0);
+            let left = growth_needed(self.size) - self.growth_progress;
+            if points * months < left {
+                break;
+            }
+            months -= left / points;
+            self.size += 1;
+            self.growth_progress = 0.0;
             self.invalidate_income_cache();
         }
     }
 
-    /// Get the number of days until the next size change
-    pub fn days_till_next_size(
-        &self,
-        growth_points: Option<i32>,
-        larger_friendly_colonies: Option<&[(String, u32)]>,
-    ) -> Option<u32> {
-        if !self.has_colony() || self.size >= 6 || self.size <= 2 {
+    /// Months until the next size change at the current growth rate.
+    pub fn months_till_next_size(&self, largest: u32) -> Option<u32> {
+        if !self.has_colony() || self.size >= MAX_COLONY_SIZE {
             return None;
         }
-
-        let growth_points =
-            growth_points.unwrap_or_else(|| self.calculate_growth_points(larger_friendly_colonies));
-        if growth_points <= 0 {
+        let points = self.calculate_growth_points(largest);
+        if points <= 0.0 {
             return None;
         }
-
-        let remaining_growth = 100.0 - self.growth_progress;
-        // println!(" Growth Progress: {}", self.growth_progress);
-
-        let days = (remaining_growth / growth_points as f64 * 30.0).ceil() as u32;
-
-        Some(days)
+        Some(((growth_needed(self.size) - self.growth_progress) / points).ceil() as u32)
     }
 
-    /// Get the number of days since the last size change
-    pub fn days_from_last_size_change(&self, growth_points: Option<i32>) -> Option<u32> {
-        if !self.has_colony() || self.size <= 3 {
-            return None;
+    /// Growth points gained per month. At size 4 the hazard penalty can
+    /// include a half, so sums stay exact.
+    ///
+    /// A colony draws 2 extra points per size that the `largest` colony in
+    /// its system has over it. Use 0 to leave that out.
+    pub fn calculate_growth_points(&self, largest: u32) -> f64 {
+        if !self.has_colony {
+            return 0.0;
         }
-
-        let growth_points = growth_points.unwrap_or_else(|| self.calculate_growth_points(None));
-        if growth_points <= 0 {
-            return None;
+        let mut points = self.local_growth.get().unwrap_or_else(|| {
+            let points = self.compute_local_growth();
+            self.local_growth.set(Some(points));
+            points
+        });
+        // A free port attracts 3 points at first, rising to 10 after a year.
+        if self.is_free_port {
+            let maturity = self.free_port_days as f64 / FREE_PORT_MATURE_DAYS as f64;
+            points += (3.0 + maturity * 7.0).round().min(10.0);
         }
-
-        let growth_per_day = growth_points as f64 / 30.0;
-        Some((self.growth_progress as f64 / growth_per_day).ceil() as u32)
+        points + 2.0 * largest.saturating_sub(self.size) as f64
     }
 
-    /// Calculate the growth points for this planet (% of size per month)
-    pub fn calculate_growth_points(
-        &self,
-        larger_friendly_colonies: Option<&[(String, u32)]>,
-    ) -> i32 {
-        if larger_friendly_colonies.is_some() {
-            return self.compute_growth_points(larger_friendly_colonies);
-        }
-        if let Some(points) = self.local_growth.get() {
-            return points;
-        }
-        let points = self.compute_growth_points(None);
-        self.local_growth.set(Some(points));
-        points
+    /// Growth lost to a hazard rating above 100%: one point per 5%, scaled
+    /// up by half for every size above 3.
+    fn hazard_growth_penalty(&self) -> f64 {
+        let steps = ((self.hazard_rating - 100.0) / 5.0).round().max(0.0);
+        steps * (1.0 + self.size.saturating_sub(3) as f64 * 0.5)
     }
 
-    fn compute_growth_points(&self, larger_friendly_colonies: Option<&[(String, u32)]>) -> i32 {
-        if !self.has_colony() {
-            return 0;
+    /// Hazard pay cancels the hazard penalty and adds a fixed bonus. The
+    /// game turns it off once the colony reaches its maximum size.
+    fn hazard_pay_points(&self) -> f64 {
+        if self.has_hazard_pay && self.has_colony && self.size < MAX_COLONY_SIZE {
+            self.hazard_growth_penalty() + HAZARD_PAY_EXTRA_GROWTH
+        } else {
+            0.0
         }
-        // TODO: make this based on colony size
+    }
 
-        let mut points = 0;
+    /// Follows `CoreImmigrationPluginImpl.computeIncoming` in the game's API.
+    fn compute_local_growth(&self) -> f64 {
+        // One point per full 10% accessibility. Negative values count too.
+        let mut points = (self.calculate_accessibility().round() / 10.0).trunc();
 
-        // Base points from stability
-        let stability = self.stability();
-        points += stability;
+        // Stability only matters below 5.
+        points -= (5 - self.stability()).max(0) as f64;
 
-        // Penalty for hazardous conditions
-        let hazard_penalty = ((self.hazard_rating - 100.0) / 50.0).ceil() as i32;
-        points -= hazard_penalty;
+        points -= self.hazard_growth_penalty();
+        points += self.hazard_pay_points();
 
-        // Bonus for hazard pay
-        if self.has_hazard_pay {
-            points += 2;
+        // Population is the one entry that is neither a structure nor an
+        // industry. Anything beyond it counts, even under construction.
+        let industries = self.facilities.iter().filter(|f| !f.is_structure()).count();
+        if self.size > 3 && industries <= 1 {
+            points -= (growth_needed(self.size) * 0.01).round();
         }
 
         // Bonus for habitable property
         if self.property_cache.habitable {
-            points += (self.size - 1) as i32;
+            points += self.size as f64 - 1.0;
         }
 
         // Bonus for deciv subpop
         if self.has_decivilized {
-            points += self.size as i32;
-        }
-
-        // Penalty for <5 stability
-        if stability < 5 {
-            points -= (5 - stability) as i32;
+            points += self.size as f64;
         }
 
         // TODO: add mild climate property so we can give a bonus for it too
 
-        // Bonus for free port status
-        if self.is_free_port {
-            let months = self.free_port_days / 30;
-            points += match months {
-                0..=6 => 1,
-                7..=11 => 2,
-                _ => 3,
+        // Improving a port raises accessibility, and only counts through it.
+        for facility in &self.facilities {
+            points += match facility.working_type() {
+                Some(FacilityType::Spaceport) => 2.0,
+                Some(FacilityType::Megaport) => self.size as f64,
+                _ => 0.0,
             };
-        }
-
-        // Bonuses for spaceport and megaport
-        if let Some(spaceport) = self.get_facility(FacilityType::Spaceport) {
-            points += 2;
-            if spaceport.has_improvements() {
-                points += 1;
-            }
-        }
-        if let Some(megaport) = self.get_facility(FacilityType::Megaport) {
-            points += self.size as i32;
-            if megaport.has_improvements() {
-                points += 2;
-            }
-        }
-
-        // Bonus from larger friendly colonies
-        if let Some(colonies) = larger_friendly_colonies {
-            let largest_bonus = colonies
-                .iter()
-                .map(|(_, size)| (*size as i32 - self.size as i32).clamp(0, 3))
-                .max()
-                .unwrap_or(0);
-            points += largest_bonus;
         }
 
         points
@@ -942,8 +901,13 @@ impl Planet {
     /// Get the population of this planet
     pub fn get_population(&self) -> f64 {
         // Population formula: P = 10^(n+g)
-        // where n is colony size and g is growth progress
-        10.0f64.powf((self.size as f64) + (self.growth_progress as f64 / 100.0))
+        // where n is colony size and g the fraction of the way to the next
+        let fraction = if self.has_colony() {
+            self.growth_progress / growth_needed(self.size)
+        } else {
+            0.0
+        };
+        10.0f64.powf(self.size as f64 + fraction)
     }
 
     /// Calculate the total production of a specific resource from all facilities
@@ -1041,12 +1005,21 @@ impl Planet {
         net_income
     }
 
+    /// Whether waiting can still change this colony's income or safety.
+    pub(crate) fn will_change(&self, largest: u32) -> bool {
+        self.has_colony
+            && (self.months_till_next_size(largest).is_some()
+                || (self.is_free_port && self.current_free_port_bucket() < 2)
+                || self.facilities.iter().any(|f| f.remaining_build_days() > 0))
+    }
+
     /// Advance this colony's local time-dependent state by one month
     /// (free-port maturity, growth, construction). Returns whether anything
     /// that can affect income or upkeep changed this month (free-port bucket,
     /// size, or a facility finishing construction), so callers can skip
     /// income recomputation on quiet months. Invalidates the economy cache.
-    pub(crate) fn advance_month(&mut self) -> bool {
+    /// `largest` is the size of the system's largest colony (0 to ignore it).
+    pub(crate) fn advance_month(&mut self, largest: u32) -> bool {
         if !self.has_colony() {
             return false;
         }
@@ -1063,7 +1036,7 @@ impl Planet {
         }
 
         let last_size = self.size;
-        self.update_growth(30, None);
+        self.grow(largest);
         changed |= self.size != last_size;
 
         for facility in &mut self.facilities {
@@ -1098,7 +1071,7 @@ impl Planet {
         let mut last_net = 0.0;
 
         for i in 0..months {
-            let changed = self.advance_month();
+            let changed = self.advance_month(0);
 
             // Calculate monthly income
             if i == 0 || changed {
@@ -1116,7 +1089,7 @@ impl Planet {
                     last_gross.round(),
                     last_net.round(),
                     self.growth_progress.round(),
-                    self.calculate_growth_points(None),
+                    self.calculate_growth_points(0),
                     self.size
                 );
                 println!(
@@ -1128,100 +1101,6 @@ impl Planet {
         }
 
         // Return total income
-        (gross_income, net_income)
-    }
-
-    /// Will undo the effects of wait and return negative incomes
-    pub fn undo_wait(&mut self, months: u32, debug: bool) -> (f64, f64) {
-        if !self.has_colony() {
-            return (0.0, 0.0);
-        }
-
-        let mut gross_income: f64 = 0.0;
-        let mut net_income: f64 = 0.0;
-
-        if debug {
-            println!(
-                "\nUNDO WAIT - Growth: {}, Size: {}",
-                self.growth_progress.round(),
-                self.size
-            );
-            println!(
-                "Accumulated income: Gross: {}, Net: {}",
-                gross_income.round(),
-                net_income.round()
-            );
-        }
-
-        // For each month, we need to:
-        // 1. Calculate income for that month (before undoing changes)
-        // 2. Undo growth progress
-        // 3. Undo facility build progress
-        let mut last_free_port_days = self.free_port_days;
-        let mut last_fac_build_days = Vec::with_capacity(self.facilities.len());
-        let mut last_size = self.size;
-        let mut last_gross: f64 = 0.0;
-        let mut last_net: f64 = 0.0;
-        for facility in &self.facilities {
-            last_fac_build_days.push(facility.remaining_build_days());
-        }
-        for i in 0..months {
-            // First calculate income for this month before undoing changes
-            if i == 0
-                || (Self::free_port_bucket(last_free_port_days)
-                    != Self::free_port_bucket(self.free_port_days))
-                || self
-                    .facilities
-                    .iter()
-                    .zip(last_fac_build_days.iter())
-                    .any(|(fac, last)| fac.remaining_build_days() > 0 && *last <= 0)
-                || last_size != self.size
-            {
-                last_gross = self.get_gross_income();
-                last_net = last_gross - self.total_upkeep();
-            }
-
-            gross_income += last_gross;
-            net_income += last_net;
-
-            // Undo facility build progress
-            for (index, facility) in &mut self.facilities.iter_mut().enumerate() {
-                last_fac_build_days[index] = facility.remaining_build_days();
-                facility.progress_build_days(-30);
-            }
-
-            // Undo growth progress - now uses negative days
-            last_size = self.size;
-            self.local_growth.set(None);
-            self.update_growth(-30, None);
-
-            // Update free port days if applicable
-            if self.is_free_port {
-                last_free_port_days = self.free_port_days;
-                self.free_port_days = self.free_port_days.saturating_sub(30);
-            }
-
-            // This month's reversals (build days, growth, free-port days) all
-            // potentially change income; drop the cache for the next read.
-            self.invalidate_income_cache();
-
-            if debug {
-                println!(
-                    "UNDO WAIT - Gross: {:.2}, Net: {:.2}, Growth: {:.2}, Growth P: {}, Size: {}",
-                    last_gross.round(),
-                    last_net.round(),
-                    self.growth_progress.round(),
-                    self.calculate_growth_points(None),
-                    self.size
-                );
-                println!(
-                    "Accumulated income: Gross: {:.2}, Net: {:.2}",
-                    gross_income.round(),
-                    net_income.round()
-                );
-            }
-        }
-
         (gross_income, net_income)
     }
 
@@ -1308,7 +1187,12 @@ impl Planet {
     }
 
     /// Get all possible actions for this planet
-    pub fn get_possible_actions(&self, balance: &Balance, exclude_upgrades: bool) -> Vec<Action> {
+    pub fn get_possible_actions(
+        &self,
+        balance: &Balance,
+        exclude_upgrades: bool,
+        largest: u32,
+    ) -> Vec<Action> {
         let num_actions_estimate = 4 + self.facilities.len() * 2;
         let mut actions = Vec::with_capacity(num_actions_estimate);
 
@@ -1322,8 +1206,8 @@ impl Planet {
             actions.push(Action::SetFreePort(self.name_hash, true));
         }
 
-        // Hazard pay toggle (only add if not already paying hazard pay)
-        if !self.has_hazard_pay {
+        // Hazard pay toggle
+        if self.can_start_hazard_pay() {
             actions.push(Action::SetHazardPay(self.name_hash, true));
         }
 
@@ -1346,10 +1230,8 @@ impl Planet {
                     if !facility.is_structure && !can_add_industry && !wait_for_growth =>
                 {
                     wait_for_growth = true;
-                    if let Some(days) = self.days_till_next_size(None, None) {
-                        if days > 0 {
-                            actions.push(Action::Wait(days.div_ceil(30)));
-                        }
+                    if let Some(months) = self.months_till_next_size(largest) {
+                        actions.push(Action::Wait(months));
                     }
                 }
                 _ => {}

@@ -471,7 +471,8 @@ fn tui_planet_colors_survive_selection_and_compact_layouts() {
     }
     assert_eq!(cell_at(&compact, "100%").fg, cell_at(&compact, "FULL").fg);
     assert_eq!(cell_at(&wide, "200%").fg, cell_at(&wide, "PRELIMINARY").fg);
-    assert_eq!(cell_at(&wide, "50%").fg, cell_at(&wide, "PRELIMINARY").fg);
+    // The best base accessibility in the game.
+    assert_eq!(cell_at(&wide, "50%").fg, cell_at(&wide, "FULL").fg);
 }
 
 #[test]

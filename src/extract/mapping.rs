@@ -186,13 +186,21 @@ fn map_system(system: RawSystem, game_data: &GameData, com: Option<(f64, f64)>) 
     }
 }
 
+// The game starts every market at 50% and takes off 2% per light year from
+// the center of mass. Distant systems go below zero until a port makes up
+// for it. Extractions store the result, so a change to this rule has to raise
+// `ACCESSIBILITY_VERSION` for `Db::open` to update them.
+pub(super) const ACCESSIBILITY_BASE: f64 = 50.0;
+pub(super) const ACCESSIBILITY_PER_LY: f64 = 2.0;
+pub(super) const ACCESSIBILITY_VERSION: i64 = 1;
+
 fn map_planet(
     planet: &RawPlanet,
     game_data: &GameData,
     dist_from_com_ly: Option<f64>,
 ) -> PlanetRow {
     let accessibility_percent =
-        dist_from_com_ly.map(|dist| (100.0 * (1.0 - dist / 50.0)).round().max(0.0));
+        dist_from_com_ly.map(|dist| (ACCESSIBILITY_BASE - ACCESSIBILITY_PER_LY * dist).round());
 
     let ruins = resource_value(
         &planet.conditions,
@@ -500,7 +508,7 @@ mod tests {
         // habitable (-0.25) + water_surface (+0.25) cancel out
         assert_eq!(alpha.planets[0].hazard_percent, 100.0);
         // COM is midway between the two size-3 colonies: 1000 units = 0.5 LY away
-        assert_eq!(alpha.planets[0].accessibility_percent, Some(99.0));
+        assert_eq!(alpha.planets[0].accessibility_percent, Some(49.0));
         assert!(alpha.planets[0].gas_giant);
         let beta = &mapped.systems[1];
         assert_eq!(

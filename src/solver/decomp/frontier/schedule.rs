@@ -18,7 +18,8 @@ impl Task {
         let c = self.plan;
         let h = self.hash;
         if built.is_none() {
-            if !state.system().planets()[&h].has_hazard_pay() {
+            let p = &state.system().planets()[&h];
+            if c.hazard_pay && p.can_start_hazard_pay() {
                 state.apply_unscored(&Action::SetHazardPay(h, true), false);
             }
             if c.free_port && !state.system().planets()[&h].is_free_port() {
@@ -227,9 +228,8 @@ impl Scheduler<'_> {
                     // A new construction site only adds nonnegative upkeep.
                     // The preceding prefix dominates it. Batch those costs
                     // until the next observation or the end of the month.
-                    // A tier upgrade can replace an operational facility.
-                    pending_upkeep =
-                        upgrade_predecessors(f).is_empty() && FACILITY_DATA[&f].build_time > 0;
+                    // An upgrade changes nothing before it is finished.
+                    pending_upkeep = FACILITY_DATA[&f].build_time > 0;
                     if !pending_upkeep {
                         state.refresh_income();
                         observe(snapshot(&state, month, actions.len(), waits));
@@ -247,13 +247,12 @@ impl Scheduler<'_> {
             }
             let income = state.balance().net_income().floor();
             let can_fund = income > 0. && next_cost.is_finite();
-            let changing = state.system().planets().values().any(|p| {
-                p.has_colony()
-                    && ((p.size() < 6 && p.calculate_growth_points(None) > 0)
-                        || (p.size() > 3 && p.calculate_growth_points(None) < 0)
-                        || (p.is_free_port() && p.current_free_port_bucket() < 2)
-                        || p.facilities().iter().any(|f| f.remaining_build_days() > 0))
-            });
+            let largest = state.system().largest_colony();
+            let changing = state
+                .system()
+                .planets()
+                .values()
+                .any(|p| p.will_change(largest));
             if !changing && !can_fund {
                 break;
             }
@@ -308,6 +307,10 @@ impl Scheduler<'_> {
                 propose(Colony { rush: !c.rush, ..c });
                 propose(Colony {
                     free_port: !c.free_port,
+                    ..c
+                });
+                propose(Colony {
+                    hazard_pay: !c.hazard_pay,
                     ..c
                 });
                 propose(Colony {

@@ -505,7 +505,7 @@ lazy_static! {
         map.insert(ColonyItem::DroneReplicator, ColonyItemEffect {
             compatible_facilities: vec![FacilityType::GroundDefenses, FacilityType::HeavyBatteries],
             production_bonuses: Vec::new(),
-            defense_multiplier: 0.5,  // +50% defense bonus (additive with other bonuses)
+            defense_multiplier: 0.5,  // x1.5 defense
             accessibility_bonus: 0.0,
             income_multiplier: 0.0,
         });
@@ -764,7 +764,7 @@ lazy_static! {
         map.insert(FacilityType::LightIndustry, FacilityData {
             name: "light industry",
             build_cost: 225000,
-            build_time: 60,
+            build_time: 90,
             base_upkeep_formula: |size| (size as f64 - 2.0) * 4000.0,
             accessibility_bonus: 0.0,
             stability_bonus: 0,
@@ -1004,7 +1004,7 @@ lazy_static! {
         // Orbital Station
         map.insert(FacilityType::OrbitalStation, FacilityData {
             name: "orbital station",
-            build_cost: 150000,
+            build_cost: 250000,
             build_time: 90,
             base_upkeep_formula: |size| 1500.0,
             accessibility_bonus: 0.0,

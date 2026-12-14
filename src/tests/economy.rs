@@ -41,10 +41,10 @@ fn starting_construction_matches_recomputing_the_whole_colony() {
     for &kind in FACILITY_DATA.keys() {
         let mut colony = base.clone();
         let _ = colony.economy();
-        colony.calculate_growth_points(None);
+        colony.calculate_growth_points(0);
         assert!(colony.add_facility(kind));
         let warm = colony.economy().clone();
-        let growth = colony.calculate_growth_points(None);
+        let growth = colony.calculate_growth_points(0);
         // Force recomputation without changing the inputs.
         colony.set_hazard_pay(colony.has_hazard_pay());
         let cold = colony.economy();
@@ -53,7 +53,7 @@ fn starting_construction_matches_recomputing_the_whole_colony() {
         assert_eq!(warm.stability, cold.stability, "{kind:?}");
         assert_eq!(warm.ground_defense, cold.ground_defense, "{kind:?}");
         assert_eq!(warm.exports, cold.exports, "{kind:?}");
-        assert_eq!(growth, colony.calculate_growth_points(None), "{kind:?}");
+        assert_eq!(growth, colony.calculate_growth_points(0), "{kind:?}");
     }
 }
 

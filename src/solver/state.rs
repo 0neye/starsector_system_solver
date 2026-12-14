@@ -574,8 +574,9 @@ impl State {
         let mut elapsed = 0;
         for month in 0..months {
             let mut changed = false;
+            let largest = self.system.largest_colony();
             for planet in self.system.planets_mut().values_mut() {
-                changed |= planet.advance_month();
+                changed |= planet.advance_month(largest);
             }
             // Scoring callers can have stale balance income on entry.
             if changed || (!until_event && month == 0) {
@@ -686,25 +687,18 @@ impl State {
                     .set_has_colony(false);
                 self.balance_mut().add_credits(COLONIZE_COST);
             }
-            Action::Wait(months) => {
-                if let Some(wait_undo) = self.wait_undo_stack.pop() {
-                    for (planet_hash, snapshot) in wait_undo.planet_snapshots {
-                        self.system
-                            .get_planet_mut_by_hash(planet_hash)
-                            .unwrap()
-                            .restore_wait_state(&snapshot);
-                    }
-                    self.balance.add_credits(-wait_undo.credits_delta);
-                } else {
-                    // Fallback to best-effort undo if no snapshot is available.
-                    for planet in self.system.planets_mut().values_mut() {
-                        if !planet.has_colony() {
-                            continue;
-                        }
-                        let (_, net_from_wait) = planet.undo_wait(months, debug);
-                        self.balance.spend_credits(net_from_wait);
-                    }
+            Action::Wait(_) => {
+                let wait_undo = self
+                    .wait_undo_stack
+                    .pop()
+                    .expect("every logged wait has a snapshot");
+                for (planet_hash, snapshot) in wait_undo.planet_snapshots {
+                    self.system
+                        .get_planet_mut_by_hash(planet_hash)
+                        .unwrap()
+                        .restore_wait_state(&snapshot);
                 }
+                self.balance.add_credits(-wait_undo.credits_delta);
             }
         }
     }

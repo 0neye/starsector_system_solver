@@ -245,6 +245,16 @@ impl System {
         gross_income - upkeep
     }
 
+    /// Size of the largest colony, which smaller ones draw growth from.
+    pub fn largest_colony(&self) -> u32 {
+        self.planets
+            .values()
+            .filter(|p| p.has_colony())
+            .map(Planet::size)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn total_upkeep(&self) -> f64 {
         self.planets
             .values()
@@ -295,9 +305,10 @@ impl System {
         }
 
         // Then get actions from each colonized planet
+        let largest = self.largest_colony();
         for planet in self.planets.values() {
             if planet.has_colony() {
-                actions.extend(planet.get_possible_actions(balance, exclude_upgrades));
+                actions.extend(planet.get_possible_actions(balance, exclude_upgrades, largest));
             }
         }
 

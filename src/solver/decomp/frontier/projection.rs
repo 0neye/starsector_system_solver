@@ -2,7 +2,8 @@
 
 use super::super::{stats, PlanetScoreInputs, SystemScoreInputs};
 use super::*;
-use crate::constants::{AdminType, ColonyItem};
+use crate::constants::{AdminType, ColonyItem, FACILITY_DATA};
+use crate::planet::BuildStatus;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::sync::atomic::Ordering::Relaxed;
@@ -26,25 +27,36 @@ pub(super) struct Site {
     pub(super) menu: Vec<Colony>,
     base: Planet,
     port: Planet,
+    /// Time for the settled estimate to grow. Counting the whole horizon
+    /// makes it optimistic. A low estimate would look easy to match and
+    /// leave later industries out of the plan, ending the search early.
+    months: f64,
     pub(super) items: Vec<(ColonyItem, F)>,
     pub(super) memo: FxHashMap<Colony, PlanetScoreInputs>,
 }
 
+fn finish(planet: &mut Planet, f: F) {
+    if let Some(facility) = planet.get_facility_mut(f) {
+        facility.progress_build_days(facility.remaining_build_days().max(0));
+    }
+}
+
 impl Site {
-    pub(super) fn new(mut planet: Planet, balance: &Balance) -> Self {
+    pub(super) fn new(mut planet: Planet, balance: &Balance, horizon: i32) -> Self {
         let hash = planet.name_hash();
         let mandatory = planet.has_colony();
         if !mandatory {
             planet.set_has_colony(true);
         }
-        planet.set_hazard_pay(true);
         // This copy is used only to estimate settled income. The actual
         // simulation starts with the untouched planet and rolls every month.
-        for _ in 0..60 {
-            if planet.size() == 6 {
-                break;
-            }
-            planet.advance_month();
+        let existing: Vec<_> = planet
+            .facilities()
+            .iter()
+            .map(|f| *f.facility_type())
+            .collect();
+        for f in existing {
+            finish(&mut planet, f);
         }
         let available = planet.statically_buildable_facilities();
         let industries: Vec<_> = INDUSTRIES
@@ -70,9 +82,7 @@ impl Site {
         items.sort_by_key(|&(item, _)| item == ColonyItem::CorruptedNanoforge);
         let mut port = planet.clone();
         port.set_free_port(true);
-        for _ in 0..12 {
-            port.advance_month();
-        }
+        port.mature_free_port();
         let mut site = Self {
             port,
             hash,
@@ -81,12 +91,14 @@ impl Site {
             starter: Colony::default(),
             menu: Vec::new(),
             base: planet,
+            months: horizon as f64,
             items,
             memo: FxHashMap::default(),
         };
         let mut starter = Colony {
             active: true,
             free_port: true,
+            hazard_pay: true,
             build: bit(F::Megaport)
                 | bit(F::Waystation)
                 | bit(F::PatrolHQ)
@@ -117,6 +129,13 @@ impl Site {
             } else {
                 break;
             }
+        }
+        let unpaid = Colony {
+            hazard_pay: false,
+            ..starter
+        };
+        if site.standalone(unpaid) > site.standalone(starter) {
+            starter = unpaid;
         }
         site.starter = starter;
         site
@@ -260,20 +279,12 @@ impl Site {
             if c.cores & ADMIN != 0 {
                 p.set_admin(AdminType::AlphaCore);
             }
-            for f in build_order(c) {
-                if !p.has_facility_or_upgrade(f) {
-                    p.add_facility(f);
-                }
-            }
-            for f in [F::Population, F::Spaceport]
-                .into_iter()
-                .chain(build_order(c))
-            {
+            p.set_hazard_pay(c.hazard_pay);
+            let upgrade = |p: &mut Planet, f| {
                 let root = upgrade_root(f);
                 let Some(facility) = p.get_facility_mut(f) else {
-                    continue;
+                    return;
                 };
-                facility.progress_build_days(facility.remaining_build_days().max(0));
                 if c.improve & bit(root) != 0 {
                     facility.add_improvements();
                 }
@@ -285,6 +296,26 @@ impl Site {
                         facility.add_colony_item_raw(item);
                     }
                 }
+            };
+            upgrade(&mut p, F::Population);
+            upgrade(&mut p, F::Spaceport);
+            // Ports, stability and the first industry decide how fast the
+            // colony grows. Its final size limits the other industries.
+            let mut build = |p: &mut Planet| {
+                for f in build_order(c) {
+                    let free_slot = p.can_add_industry();
+                    if p.build_status(f, &FACILITY_DATA[&f], free_slot) == BuildStatus::Ready {
+                        p.add_facility(f);
+                        finish(p, f);
+                    }
+                    upgrade(p, f);
+                }
+            };
+            build(&mut p);
+            let slots = p.size();
+            p.project_growth(self.months);
+            if p.size() > slots {
+                build(&mut p);
             }
             PlanetScoreInputs::from_planet(&p)
         })

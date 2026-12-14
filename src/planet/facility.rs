@@ -20,7 +20,19 @@ pub struct Facility {
     improvements: bool,
     alpha_core: bool,
     colony_item: Option<ColonyItem>,
-    base: Arc<FacilityBase>,
+    base: &'static FacilityBase,
+    previous: Option<Arc<Tier>>,
+}
+
+/// The tier a facility was upgraded from, as it was at the time. It keeps
+/// working until the upgrade is done, and undoing the upgrade restores it.
+#[derive(Debug)]
+struct Tier {
+    facility_type: FacilityType,
+    current_build_days: i32,
+    total_build_days: i32,
+    base: &'static FacilityBase,
+    previous: Option<Arc<Tier>>,
 }
 
 // The resource tables and effects are constant across every copy of a
@@ -63,11 +75,10 @@ impl FacilityBase {
 }
 
 lazy_static! {
-    static ref BASES: HashMap<FacilityType, Arc<FacilityBase>, BuildNoHashHasher<u8>> =
-        FACILITY_DATA
-            .iter()
-            .map(|(&kind, data)| (kind, Arc::new(FacilityBase::new(data))))
-            .collect();
+    static ref BASES: HashMap<FacilityType, FacilityBase, BuildNoHashHasher<u8>> = FACILITY_DATA
+        .iter()
+        .map(|(&kind, data)| (kind, FacilityBase::new(data)))
+        .collect();
 }
 
 impl PartialEq for Facility {
@@ -78,6 +89,7 @@ impl PartialEq for Facility {
             && self.improvements == other.improvements
             && self.alpha_core == other.alpha_core
             && self.colony_item == other.colony_item
+            && self.working_type() == other.working_type()
             && self.base.is_structure == other.base.is_structure
             && self.base.accessibility_bonus == other.base.accessibility_bonus
             && self.base.stability_bonus == other.base.stability_bonus
@@ -92,6 +104,7 @@ impl Hash for Facility {
         self.improvements.hash(state);
         self.alpha_core.hash(state);
         self.colony_item.hash(state);
+        self.working_type().hash(state);
         self.base.stability_bonus.hash(state);
         self.base.is_structure.hash(state);
         self.current_build_days.hash(state);
@@ -118,12 +131,32 @@ impl Facility {
             improvements: false,
             alpha_core: false,
             colony_item: None,
-            base: Arc::clone(base),
+            base,
+            previous: None,
         })
     }
 
     pub fn facility_type(&self) -> &FacilityType {
         &self.facility_type
+    }
+
+    /// The tier whose effects apply now: this one once it is finished, or
+    /// the one it was upgraded from until then. `None` for a new site.
+    fn working(&self) -> Option<(FacilityType, &'static FacilityBase)> {
+        if self.current_build_days <= 0 {
+            return Some((self.facility_type, self.base));
+        }
+        let old = self.previous.as_ref()?;
+        (old.current_build_days <= 0).then_some((old.facility_type, old.base))
+    }
+
+    /// Data for upkeep and goods. A new site uses its own from the start.
+    fn current_base(&self) -> &'static FacilityBase {
+        self.working().map_or(self.base, |(_, base)| base)
+    }
+
+    pub(crate) fn working_type(&self) -> Option<FacilityType> {
+        self.working().map(|(kind, _)| kind)
     }
 
     pub fn name(&self) -> &'static str {
@@ -201,34 +234,41 @@ impl Facility {
 
     /// Won't handle income/expenses over wait time
     pub fn progress_build_days(&mut self, days: i32) {
-        // Correct behavior; required to properly undo progress past completion
+        // Goes below zero once finished. Undoing a wait restores a snapshot.
         self.current_build_days = self.current_build_days.saturating_sub(days);
         self.total_build_days = self.total_build_days.saturating_sub(days);
-        // Incorrect behavior; will mess up everything and cause comp time to explode
-        // self.remaining_build_days = self.remaining_build_days.max(0);
     }
 
-    /// Upgrades/downgrades a facility in-place, doesn't check if it's possible
-    pub fn swap_raw_w_data(
-        &mut self,
-        new_type: FacilityType,
-        data: &FacilityData,
-        downgrade: bool,
-    ) -> Option<&Self> {
-        self.change_type(new_type, Arc::new(FacilityBase::new(data)), downgrade);
-        Some(self)
-    }
-
-    pub fn swap_raw(&mut self, new_type: FacilityType, downgrade: bool) -> Option<&Self> {
-        self.change_type(new_type, Arc::clone(BASES.get(&new_type)?), downgrade);
-        Some(self)
-    }
-
-    fn change_type(&mut self, kind: FacilityType, base: Arc<FacilityBase>, downgrade: bool) {
+    /// Start an upgrade in place, without checking if it's possible.
+    pub(super) fn upgrade_to(&mut self, kind: FacilityType) -> bool {
+        let Some(base) = BASES.get(&kind) else {
+            return false;
+        };
+        self.previous = Some(Arc::new(Tier {
+            facility_type: self.facility_type,
+            current_build_days: self.current_build_days,
+            total_build_days: self.total_build_days,
+            base: self.base,
+            previous: self.previous.take(),
+        }));
         self.facility_type = kind;
-        self.current_build_days = if downgrade { 0 } else { base.build_time };
+        self.current_build_days = base.build_time;
         self.total_build_days = base.build_time;
         self.base = base;
+        true
+    }
+
+    /// Restore the tier from before the last upgrade, if there was one.
+    pub(super) fn undo_upgrade(&mut self) -> bool {
+        let Some(old) = self.previous.take() else {
+            return false;
+        };
+        self.facility_type = old.facility_type;
+        self.current_build_days = old.current_build_days;
+        self.total_build_days = old.total_build_days;
+        self.base = old.base;
+        self.previous = old.previous.clone();
+        true
     }
 
     pub fn can_install_colony_item(
@@ -318,8 +358,9 @@ impl Facility {
     }
 
     pub fn calculate_upkeep(&self, hazard_rating: f64, size: u32) -> f64 {
-        // Upkeep costs are active while building
-        let mut upkeep = (self.base.upkeep)(size);
+        // A new site costs its full upkeep from the start. An upgrade only
+        // changes the upkeep once it is done.
+        let mut upkeep = (self.current_base().upkeep)(size);
         if self.alpha_core {
             upkeep *= 0.75; // 25% reduction for alpha core
         }
@@ -351,22 +392,22 @@ impl Facility {
     // }
 
     pub fn calculate_accessibility_bonus(&self) -> f64 {
-        if self.current_build_days > 0 {
+        let Some((kind, base)) = self.working() else {
             return 0.0;
-        }
+        };
 
-        let mut bonus = self.base.accessibility_bonus;
+        let mut bonus = base.accessibility_bonus;
 
         // Add improvement bonus
         if self.improvements {
-            if let Some(effects) = FACILITY_IMPROVEMENTS.get(&self.facility_type) {
+            if let Some(effects) = FACILITY_IMPROVEMENTS.get(&kind) {
                 bonus += effects.accessibility_bonus;
             }
         }
 
         // Add alpha core bonus
         if self.alpha_core {
-            if let Some(effects) = FACILITY_ALPHA_CORES.get(&self.facility_type) {
+            if let Some(effects) = FACILITY_ALPHA_CORES.get(&kind) {
                 bonus += effects.accessibility_bonus;
             }
         }
@@ -382,15 +423,15 @@ impl Facility {
     }
 
     pub fn calculate_stability_bonus(&self) -> i32 {
-        if self.current_build_days > 0 {
+        let Some((kind, base)) = self.working() else {
             return 0;
-        }
+        };
 
-        let mut bonus = self.base.stability_bonus;
+        let mut bonus = base.stability_bonus;
 
         // Add improvement bonus
         if self.improvements {
-            if let Some(effects) = FACILITY_IMPROVEMENTS.get(&self.facility_type) {
+            if let Some(effects) = FACILITY_IMPROVEMENTS.get(&kind) {
                 bonus += effects.stability_bonus;
             }
         }
@@ -398,31 +439,33 @@ impl Facility {
         bonus
     }
 
+    /// Every source is a separate multiplier in the game, even when several
+    /// come from the same building.
     pub fn calculate_defense_multiplier(&self) -> f64 {
-        if self.current_build_days > 0 {
+        let Some((kind, base)) = self.working() else {
             return 1.0;
-        }
+        };
 
-        let mut multiplier = self.base.defense_multiplier;
+        let mut multiplier = base.defense_multiplier;
 
-        // Add improvement bonus
+        // Improvement
         if self.improvements {
-            if let Some(effects) = FACILITY_IMPROVEMENTS.get(&self.facility_type) {
-                multiplier += effects.defense_multiplier;
+            if let Some(effects) = FACILITY_IMPROVEMENTS.get(&kind) {
+                multiplier *= 1.0 + effects.defense_multiplier;
             }
         }
 
-        // Add alpha core bonus
+        // Alpha core
         if self.alpha_core {
-            if let Some(effects) = FACILITY_ALPHA_CORES.get(&self.facility_type) {
-                multiplier += effects.defense_multiplier;
+            if let Some(effects) = FACILITY_ALPHA_CORES.get(&kind) {
+                multiplier *= 1.0 + effects.defense_multiplier;
             }
         }
 
-        // Add colony item bonus
+        // Colony item
         if let Some(item) = self.colony_item {
             if let Some(item_data) = COLONY_ITEM_DATA.get(&item) {
-                multiplier += item_data.defense_multiplier;
+                multiplier *= 1.0 + item_data.defense_multiplier;
             }
         }
 
@@ -430,22 +473,22 @@ impl Facility {
     }
 
     pub fn calculate_income_multiplier(&self) -> f64 {
-        if self.current_build_days > 0 {
+        let Some((kind, base)) = self.working() else {
             return 1.0;
-        }
+        };
 
-        let mut multiplier = self.base.income_multiplier;
+        let mut multiplier = base.income_multiplier;
 
         // Add improvement bonus
         if self.improvements {
-            if let Some(effects) = FACILITY_IMPROVEMENTS.get(&self.facility_type) {
+            if let Some(effects) = FACILITY_IMPROVEMENTS.get(&kind) {
                 multiplier += effects.income_bonus;
             }
         }
 
         // Add alpha core bonus
         if self.alpha_core {
-            if let Some(effects) = FACILITY_ALPHA_CORES.get(&self.facility_type) {
+            if let Some(effects) = FACILITY_ALPHA_CORES.get(&kind) {
                 multiplier += effects.income_bonus;
             }
         }
@@ -461,11 +504,11 @@ impl Facility {
     }
 
     pub fn production(&self) -> &HashMap<Resource, ResourceAmount, BuildNoHashHasher<u8>> {
-        &self.base.production
+        &self.current_base().production
     }
 
     pub fn demands(&self) -> &HashMap<Resource, ResourceAmount, BuildNoHashHasher<u8>> {
-        &self.base.demands
+        &self.current_base().demands
     }
 
     pub fn calculate_resource_production(
@@ -475,15 +518,14 @@ impl Facility {
         bonus: f64,
         is_free_port: bool,
     ) -> f64 {
-        if self.current_build_days > 0
-            || (!is_free_port
-                && (resource == Resource::Drugs || resource == Resource::HarvestedOrgans))
-        {
+        let Some((kind, base)) = self.working() else {
+            return 0.0;
+        };
+        if !is_free_port && (resource == Resource::Drugs || resource == Resource::HarvestedOrgans) {
             return 0.0;
         }
 
-        self.base
-            .production
+        base.production
             .get(&resource)
             .map(|resource_amount| {
                 let amount = (resource_amount.amount_formula)(size);
@@ -495,13 +537,13 @@ impl Facility {
 
                 if self.improvements {
                     total_bonus += FACILITY_IMPROVEMENTS
-                        .get(&self.facility_type)
+                        .get(&kind)
                         .map_or(0.0, |effects| effects.production_bonus);
                 }
 
                 if self.alpha_core {
                     total_bonus += FACILITY_ALPHA_CORES
-                        .get(&self.facility_type)
+                        .get(&kind)
                         .map_or(0.0, |effects| effects.production_bonus);
                 }
 
@@ -526,7 +568,7 @@ impl Facility {
         is_free_port: bool,
     ) -> FxHashMap<Resource, f64> {
         let mut result = FxHashMap::default();
-        for resource in self.base.production.keys() {
+        for resource in self.production().keys() {
             let amount = self.calculate_resource_production(*resource, size, bonus, is_free_port);
             if amount > 0.0 {
                 result.insert(*resource, amount);
@@ -536,11 +578,11 @@ impl Facility {
     }
 
     pub fn calculate_resource_demand(&self, resource: Resource, size: u32) -> f64 {
-        if self.current_build_days > 0 {
+        let Some((_, base)) = self.working() else {
             return 0.0;
-        }
+        };
 
-        if let Some(resource_amount) = self.base.demands.get(&resource) {
+        if let Some(resource_amount) = base.demands.get(&resource) {
             let mut amount = (resource_amount.amount_formula)(size);
 
             // Apply reduction from alpha core
@@ -565,20 +607,19 @@ impl Facility {
         &self,
         size: u32,
         planet: &dyn PlanetConditionChecker,
-        accessibility: f64,
         production_units: &mut [f64; Resource::COUNT],
     ) -> f64 {
-        if self.current_build_days > 0 || accessibility == 0.0 {
+        let Some((kind, base)) = self.working() else {
             return 0.0;
-        }
+        };
 
         let mut direct_income = 0.0;
-        if self.facility_type == FacilityType::Population {
+        if kind == FacilityType::Population {
             direct_income += 10000.0 * (size as f64 - 2.0);
         }
 
         let freeport = planet.is_free_port();
-        for resource in self.base.production.keys() {
+        for resource in base.production.keys() {
             // Skip resources with no market value (Crew and Marines)
             if resource.market_value() == 0 {
                 continue;
@@ -611,20 +652,20 @@ impl Facility {
         planet: &dyn PlanetConditionChecker,
         accessibility: f64,
     ) -> f64 {
-        if self.current_build_days > 0 || accessibility == 0.0 {
+        let Some((kind, base)) = self.working() else {
             return 0.0;
-        }
+        };
 
         let mut gross_income = 0.0;
 
-        if self.facility_type == FacilityType::Population {
+        if kind == FacilityType::Population {
             gross_income += 10000.0 * (size as f64 - 2.0);
         }
 
         let freeport = planet.is_free_port();
 
         // Calculate market share per resource
-        for resource in self.base.production.keys() {
+        for resource in base.production.keys() {
             let market_value = resource.market_value() as f64;
             // Skip resources with no market value (Crew and Marines)
             if market_value == 0.0 {

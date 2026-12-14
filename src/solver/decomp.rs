@@ -1187,6 +1187,8 @@ impl FactoredLookaheadBase {
             .collect();
         let mut by_wait = vec![Vec::with_capacity(planet_hashes.len()); waits.len()];
 
+        // Neighbors keep their current size in these short lookaheads.
+        let largest = state.system().largest_colony();
         for planet_hash in &planet_hashes {
             let planet = state
                 .system_mut()
@@ -1203,7 +1205,7 @@ impl FactoredLookaheadBase {
             let mut elapsed = 0;
             for (wait_index, wait) in waits.iter().copied().enumerate() {
                 while elapsed < wait {
-                    planet.advance_month();
+                    planet.advance_month(largest);
                     elapsed += 1;
                 }
                 by_wait[wait_index].push(PlanetScoreInputs::from_planet(planet));
@@ -1408,6 +1410,7 @@ fn factored_single_planet_lookahead_score(
     // income, and the undo restores the system before anyone reads income.
     state.apply_unscored(action, false);
 
+    let largest = state.system().largest_colony();
     let replacement = {
         let planet = state
             .system_mut()
@@ -1416,7 +1419,7 @@ fn factored_single_planet_lookahead_score(
         if wait_months > 0 && planet.has_colony() {
             let snapshot = planet.snapshot_wait_state();
             for _ in 0..wait_months {
-                planet.advance_month();
+                planet.advance_month(largest);
             }
             let inputs = PlanetScoreInputs::from_planet(planet);
             planet.restore_wait_state(&snapshot);
