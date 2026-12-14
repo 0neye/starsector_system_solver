@@ -131,12 +131,11 @@ struct Cli {
     #[arg(long)]
     include_core_worlds: bool,
 
-    /// Sort `--rank` output by score per planet or total score.
-    #[arg(long = "rank-sort", value_enum, default_value_t = RankSortMode::ScorePerPlanet)]
+    /// Sort systems by score per planet, per in-game year, or overall.
+    #[arg(long = "rank-sort", value_enum, default_value_t = RankSortMode::default())]
     rank_sort: RankSortMode,
 
-    /// Emit `--rank` results as CSV (system,score,peak_income,seconds) instead
-    /// of the human-readable table — used by the rank-validation harness.
+    /// Emit rank CSV with total score, score per in-game year, peak income and runtime.
     #[arg(long)]
     rank_csv: bool,
 
@@ -456,7 +455,7 @@ fn run_rank(
         .into_iter()
         .map(|name| (name.clone(), systems[name].clone()));
     let mut ranked = rank_systems(selected, balance, horizon, settings, &mut |_| {});
-    if sort_mode == RankSortMode::TotalScore {
+    if sort_mode != RankSortMode::default() {
         sort_rows_best_first(&mut ranked, sort_mode);
     }
     eprintln!(
@@ -473,19 +472,19 @@ fn run_rank(
     }
 
     println!(
-        "\n#   {:<24} {:>7}  {:>8}  {:>10}  {:>12}  {:>7}",
-        "system", "planets", "score", "score/pl", "peak income", "time"
+        "\n#   {:<24} {:>7}  {:>8}  {:>10}  {:>10}  {:>12}",
+        "system", "planets", "score", "score/pl", "score/year", "peak income"
     );
     for (i, row) in ranked.iter().enumerate() {
         println!(
-            "{:<3} {:<24} {:>7}  {:>8.1}  {:>10.1}  {:>12.0}  {:>5.1}ms",
+            "{:<3} {:<24} {:>7}  {:>8.1}  {:>10.1}  {:>10.1}  {:>12.0}",
             i + 1,
             row.system,
             row.planet_count,
             row.score,
             score_per_planet(row),
+            row.score_per_year,
             row.peak_income,
-            row.seconds * 1000.0,
         );
     }
     println!("\nRun --solve --system <NAME> to refine the estimate and see build plans.");

@@ -39,7 +39,7 @@ impl ParetoPoint {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ParetoSolve {
     pub stability_frontier: Vec<ParetoPoint>,
     pub defense_frontier: Vec<ParetoPoint>,
@@ -47,6 +47,26 @@ pub struct ParetoSolve {
     pub defense_auc: f64,
     pub score: f64,
     pub recommendation: Option<ParetoPoint>,
+}
+
+impl ParetoSolve {
+    pub fn points(&self) -> impl Iterator<Item = &ParetoPoint> {
+        self.stability_frontier.iter().chain(&self.defense_frontier)
+    }
+
+    pub fn peak_income(&self) -> f64 {
+        self.points().map(|p| p.income).fold(0.0, f64::max)
+    }
+
+    /// Keep the score's frontier weights, dividing each plan's contribution
+    /// by its own elapsed years. Instant plans use one simulation month.
+    pub fn score_per_year(&self) -> f64 {
+        let annual = |p: &ParetoPoint| p.income * 12.0 / f64::from(p.months.max(1));
+        combined_score(
+            normalized_auc(&self.stability_frontier, FrontierKind::Stability, annual),
+            normalized_auc(&self.defense_frontier, FrontierKind::Defense, annual),
+        )
+    }
 }
 
 pub(crate) const STABILITY_FLOORS: [i32; 6] = [5, 6, 7, 8, 9, 10];
@@ -192,9 +212,9 @@ pub(crate) fn assemble_solve(samples: Vec<ParetoPoint>) -> ParetoSolve {
     let stability_frontier = pareto_frontier(stability);
     let defense_frontier = pareto_frontier(defense);
 
-    let stability_auc = normalized_auc(&stability_frontier, FrontierKind::Stability);
-    let defense_auc = normalized_auc(&defense_frontier, FrontierKind::Defense);
-    let score = ((stability_auc + defense_auc) / 2.0) / SCORE_INCOME_UNIT;
+    let stability_auc = normalized_auc(&stability_frontier, FrontierKind::Stability, |p| p.income);
+    let defense_auc = normalized_auc(&defense_frontier, FrontierKind::Defense, |p| p.income);
+    let score = combined_score(stability_auc, defense_auc);
     let recommendation = recommend_tradeoff(&stability_frontier, &defense_frontier);
 
     ParetoSolve {
@@ -316,17 +336,30 @@ fn pareto_frontier(points: Vec<ParetoPoint>) -> Vec<ParetoPoint> {
     frontier
 }
 
-fn normalized_auc(frontier: &[ParetoPoint], kind: FrontierKind) -> f64 {
+fn combined_score(stability_auc: f64, defense_auc: f64) -> f64 {
+    ((stability_auc + defense_auc) / 2.0) / SCORE_INCOME_UNIT
+}
+
+fn normalized_auc(
+    frontier: &[ParetoPoint],
+    kind: FrontierKind,
+    value: impl Fn(&ParetoPoint) -> f64,
+) -> f64 {
     let (min_x, max_x) = frontier_bounds(kind);
     let span = max_x - min_x;
     if span <= 0.0 {
         return 0.0;
     }
 
-    raw_auc(frontier, min_x, max_x) / span
+    raw_auc(frontier, min_x, max_x, value) / span
 }
 
-fn raw_auc(frontier: &[ParetoPoint], min_x: f64, max_x: f64) -> f64 {
+fn raw_auc(
+    frontier: &[ParetoPoint],
+    min_x: f64,
+    max_x: f64,
+    value: impl Fn(&ParetoPoint) -> f64,
+) -> f64 {
     // The first frontier point's plan is feasible at every looser floor with
     // the same income, so the curve extends flat from min_x to that point.
     // Without this strip, two equal-income plans score differently purely by
@@ -335,15 +368,15 @@ fn raw_auc(frontier: &[ParetoPoint], min_x: f64, max_x: f64) -> f64 {
     // beyond the last achieved x feasibility is unknown, so it stays zero.
     let left = frontier.first().map_or(0.0, |first| {
         let x0 = first.frontier_x().clamp(min_x, max_x);
-        (x0 - min_x).max(0.0) * first.income.max(0.0)
+        (x0 - min_x).max(0.0) * value(first).max(0.0)
     });
     left + frontier
         .windows(2)
         .map(|pair| {
             let x0 = pair[0].frontier_x().clamp(min_x, max_x);
             let x1 = pair[1].frontier_x().clamp(min_x, max_x);
-            let y0 = pair[0].income.max(0.0);
-            let y1 = pair[1].income.max(0.0);
+            let y0 = value(&pair[0]).max(0.0);
+            let y1 = value(&pair[1]).max(0.0);
             (x1 - x0).max(0.0) * (y0 + y1) / 2.0
         })
         .sum::<f64>()
@@ -410,7 +443,9 @@ fn normalized(value: f64, max: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalized_auc, pareto_frontier, raw_auc, FrontierKind, ParetoPoint};
+    use super::{
+        assemble_solve, normalized_auc, pareto_frontier, raw_auc, FrontierKind, ParetoPoint,
+    };
 
     fn point(x: f64, income: f64) -> ParetoPoint {
         ParetoPoint {
@@ -437,12 +472,46 @@ mod tests {
     #[test]
     fn auc_uses_trapezoids() {
         let frontier = vec![point(5.0, 100.0), point(6.0, 50.0), point(8.0, 25.0)];
-        assert_eq!(raw_auc(&frontier, 5.0, 10.0), 150.0);
+        assert_eq!(raw_auc(&frontier, 5.0, 10.0, |p| p.income), 150.0);
     }
 
     #[test]
     fn normalized_auc_divides_by_frontier_domain() {
         let frontier = vec![point(5.0, 100.0), point(10.0, 50.0)];
-        assert_eq!(normalized_auc(&frontier, FrontierKind::Stability), 75.0);
+        assert_eq!(
+            normalized_auc(&frontier, FrontierKind::Stability, |p| p.income),
+            75.0
+        );
+    }
+
+    #[test]
+    fn score_per_year_weights_each_winning_plan_by_its_own_duration() {
+        let solve = assemble_solve(vec![
+            ParetoPoint {
+                months: 1,
+                ..point(6., 110_000.)
+            }, // dominated on income
+            ParetoPoint {
+                months: 12,
+                ..point(7., 120_000.)
+            },
+            ParetoPoint {
+                months: 24,
+                ..point(10., 80_000.)
+            },
+            ParetoPoint {
+                kind: FrontierKind::Defense,
+                defense: 1_000.,
+                months: 36,
+                ..point(5., 60_000.)
+            },
+        ]);
+        // Stability contributes (2 × 120 + 3 × 80) / 5 = 96 per year, defense 20.
+        assert_eq!(solve.score, 84.);
+        assert_eq!(solve.score_per_year(), 58.);
+        assert_eq!(
+            assemble_solve(vec![point(10., 1_000.)]).score_per_year(),
+            6.
+        );
     }
 }

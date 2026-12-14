@@ -9,7 +9,7 @@ use ratatui::Terminal;
 
 use crate::constants::{ColonyItem, FacilityType};
 use crate::extract::db::{PlanetRowDb, SystemDiscovery};
-use crate::rank::RankRow;
+use crate::rank::{RankRow, RankSortMode};
 use crate::solve::{solve_goal, solve_maximize, SolveOutcome};
 use crate::solver::pareto::{
     FrontierKind, ParetoPoint, ParetoSolve, DEFENSE_FLOORS, STABILITY_FLOORS,
@@ -76,6 +76,7 @@ fn rank_row_with_planets(system: &str, score: f64, planet_count: usize) -> RankR
         system: system.to_string(),
         planet_count,
         score,
+        score_per_year: score * 0.5,
         peak_income: score * 1000.0,
         seconds: 0.1,
     }
@@ -353,20 +354,22 @@ fn tui_rank_rows_stale_indicator_tracks_displayed_rows() {
 }
 
 #[test]
-fn tui_sort_toggle_keeps_the_filtered_rank_and_saves_the_new_order() {
+fn tui_sort_cycle_keeps_the_filtered_rank_and_saves_the_new_order() {
+    let long_name = "Star A in the Outer Reaches";
     let mut app = App::new(TuiConfig::default(), None);
     let path = temp_config_path("rank_sort");
     app.set_config_path_for_test(path.clone());
     app.active_screen = Screen::Rank;
-    for (name, score, planets, peak_income) in [
-        ("Hidden", 99., 1, 999_999.),
-        ("Star A", 12., 2, 240_000.),
-        ("Star B", 14., 3, 90_000.),
-        ("Star C", 13., 5, 180_000.),
+    for (name, score, planets, score_per_year, peak_income) in [
+        ("Hidden", 99., 1, 99., 999_999.),
+        (long_name, 12., 2, 5.5, 240_000.),
+        ("Star B", 14., 3, 1.7, 90_000.),
+        ("Star C", 13., 5, 8.5, 180_000.),
     ] {
         app.systems.insert(name.into(), System::new(name.into()));
         app.discovery.push(discovery(name, planets, 1, 1, false));
         app.rank_rows.push(RankRow {
+            score_per_year,
             peak_income,
             ..rank_row_with_planets(name, score, planets as usize)
         });
@@ -374,23 +377,31 @@ fn tui_sort_toggle_keeps_the_filtered_rank_and_saves_the_new_order() {
     app.rank_filter = "Star".into();
     app.rank_selection = 1;
     assert_eq!(app.visible_rank_rows()[1].system, "Star B");
-    for (expected, per_planet, heading) in [
-        ("Star C", false, "total ↓"),
-        ("Star B", true, "per planet ↓"),
+    for (expected, order, heading) in [
+        (long_name, RankSortMode::ScorePerYear, "score/year ↓"),
+        ("Star C", RankSortMode::TotalScore, "total ↓"),
+        ("Star B", RankSortMode::ScorePerPlanet, "per planet ↓"),
     ] {
         handle_key(&mut app, KeyCode::Char('o').into());
         assert_eq!(app.rank_selection, 1);
         assert_eq!(app.visible_rank_rows()[1].system, expected);
-        assert_eq!(
-            TuiConfig::load(&path).0.rank_by_score_per_planet,
-            per_planet
-        );
+        assert_eq!(TuiConfig::load(&path).0.rank_sort, order);
+        if order == RankSortMode::ScorePerYear {
+            let narrow = render(&mut app, 72);
+            cell_at(&narrow, "/year ↓");
+            cell_at(&narrow, long_name);
+        }
         let screen = render(&mut app, 80);
         cell_at(&screen, heading);
         let low = cell_at(&screen, "low").fg;
         let high = cell_at(&screen, "high").fg;
         assert_ne!(high, low);
-        for (lo, hi) in [("12.0", "14.0"), ("2.6", "6.0"), ("90000", "240000")] {
+        for (lo, hi) in [
+            ("12.0", "14.0"),
+            ("2.6", "6.0"),
+            ("1.7", "8.5"),
+            ("90000", "240000"),
+        ] {
             assert_eq!(cell_at(&screen, lo).fg, low);
             assert_eq!(cell_at(&screen, hi).fg, high);
         }

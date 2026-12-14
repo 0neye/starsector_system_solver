@@ -110,7 +110,7 @@ save. Pass `--db <path>` to override the database location.
 | `--solve` | Pareto solve + recommended balanced plan |
 | `--maximize <income\|stability\|defense>` | Maximize one metric within a horizon, holding the others as floors |
 | `--rank` | Estimate Pareto scores using the starting resources and horizon |
-| `--rank-sort total-score` | Sort by total score instead of the default score per planet |
+| `--rank-sort` | Choose `score-per-planet` (default), `score-per-year` or `total-score` |
 | `--rank-scope discovered` | Limit ranking to systems you've surveyed |
 | `--credits` / `--story-points` / `--alpha-cores` / `--item <NAME>` | Starting resources |
 | `--time-limit <MS>` | Wall-clock budget shared by all targets in the default Pareto solve |
@@ -138,12 +138,18 @@ balance and horizon in both commands.
 
 ### Comparing systems in the terminal
 
-Press `r` to rank, then `o` to switch between total score and score per planet.
-The arrow marks the sorted column. The cursor stays on the same rank, so you
-can compare the top choices without scrolling back. Press Enter to inspect
+Press `r` to rank. Press `o` to cycle through total score, score per planet
+and score per year. The arrow marks the sorted column. The cursor stays on
+the same rank, and the app remembers the sort order. Press Enter to inspect
 the system now on that row.
 
-Both scores and peak income each run from coral (low) through gold to
+**Score/year** favors systems that reach a high score quickly. The ranker
+divides each winning plan's contribution by its own in-game years, including
+time spent waiting for funds. A plan that contributes 300 points after two
+years adds 150 points per year. Instant plans count as one month. This
+uses the same income plans as the total score, so cycling the sort is instant.
+
+Each score and peak income run from coral (low) through gold to
 mint (high) across the filtered list. Solve uses the same scale
 separately for income, stability and defense across all frontier points.
 A column with no variation stays neutral.

@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use clap::ValueEnum;
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::constants::COLONIZE_COST;
 use crate::solver::{cancel, estimate_rank, Balance, SolverSettings};
@@ -13,14 +14,35 @@ pub struct RankRow {
     pub system: String,
     pub planet_count: usize,
     pub score: f64,
+    pub score_per_year: f64,
     pub peak_income: f64,
     pub seconds: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 pub enum RankSortMode {
+    #[default]
     ScorePerPlanet,
+    ScorePerYear,
     TotalScore,
+}
+
+impl RankSortMode {
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::TotalScore => Self::ScorePerPlanet,
+            Self::ScorePerPlanet => Self::ScorePerYear,
+            Self::ScorePerYear => Self::TotalScore,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::TotalScore => "total score",
+            Self::ScorePerPlanet => "score/planet",
+            Self::ScorePerYear => "score/year",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +94,7 @@ pub fn score_per_planet(row: &RankRow) -> f64 {
 fn rank_value(row: &RankRow, mode: RankSortMode) -> f64 {
     match mode {
         RankSortMode::ScorePerPlanet => score_per_planet(row),
+        RankSortMode::ScorePerYear => row.score_per_year,
         RankSortMode::TotalScore => row.score,
     }
 }
@@ -113,14 +136,15 @@ pub fn rank_systems(
             .map(|(i, (name, system))| {
                 let started = Instant::now();
                 let planet_count = system.planets().len();
-                let (score, peak_income) = estimate_rank(system, balance, horizon, settings);
+                let estimate = estimate_rank(system, balance, horizon, settings);
                 (
                     i,
                     RankRow {
                         system: name,
                         planet_count,
-                        score,
-                        peak_income,
+                        score: estimate.score,
+                        score_per_year: estimate.score_per_year(),
+                        peak_income: estimate.peak_income(),
                         seconds: started.elapsed().as_secs_f64(),
                     },
                 )
@@ -139,7 +163,7 @@ pub fn rank_systems(
         }
     }
 
-    sort_rows_best_first(&mut rows, RankSortMode::ScorePerPlanet);
+    sort_rows_best_first(&mut rows, RankSortMode::default());
     rows
 }
 
@@ -152,14 +176,22 @@ pub fn write_csv(writer: impl std::io::Write, rows: &[RankRow], detailed: bool) 
             "planets",
             "score",
             "score_per_planet",
+            "score_per_year",
             "peak_income",
             "seconds",
         ])?;
     } else {
-        out.write_record(["system", "score", "peak_income", "seconds"])?;
+        out.write_record([
+            "system",
+            "score",
+            "score_per_year",
+            "peak_income",
+            "seconds",
+        ])?;
     }
     for row in rows {
         let score = format!("{:.6}", row.score);
+        let annual = format!("{:.6}", row.score_per_year);
         let peak = format!("{:.0}", row.peak_income);
         let time = format!("{:.6}", row.seconds);
         if detailed {
@@ -168,11 +200,12 @@ pub fn write_csv(writer: impl std::io::Write, rows: &[RankRow], detailed: bool) 
                 row.planet_count,
                 score,
                 format!("{:.6}", score_per_planet(row)),
+                annual,
                 peak,
                 time,
             ))?;
         } else {
-            out.serialize((&row.system, score, peak, time))?;
+            out.serialize((&row.system, score, annual, peak, time))?;
         }
     }
     Ok(out.flush()?)

@@ -10,7 +10,7 @@ use ratatui::Frame;
 use crate::solve::SolveOutcome;
 use crate::solver::pareto::ParetoSolve;
 use crate::solver::Metric;
-use crate::tui::app::{pareto_points, App, Screen, SolveFocus, SolveMode, SolveResult};
+use crate::tui::app::{App, Screen, SolveFocus, SolveMode, SolveResult};
 
 use super::{accent, colored_selection, gradient, scale_legend, selected_style, Scale};
 
@@ -177,10 +177,10 @@ fn draw_pareto(frame: &mut Frame<'_>, app: &App, area: Rect, solve: &ParetoSolve
         solve.score, solve.stability_auc, solve.defense_auc
     );
     let recommendation = solve.recommendation.as_ref();
-    let income = Scale::new(pareto_points(solve).map(|p| p.income));
-    let stability = Scale::new(pareto_points(solve).map(|p| p.stability));
-    let defense = Scale::new(pareto_points(solve).map(|p| p.defense));
-    let rows = pareto_points(solve).map(|point| {
+    let income = Scale::new(solve.points().map(|p| p.income));
+    let stability = Scale::new(solve.points().map(|p| p.stability));
+    let defense = Scale::new(solve.points().map(|p| p.defense));
+    let rows = solve.points().map(|point| {
         let mark = if recommendation
             .map(|rec| {
                 rec.kind == point.kind

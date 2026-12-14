@@ -96,8 +96,8 @@ fn setting_rows(app: &App) -> Vec<Row<'_>> {
             Cell::from(app.config.include_core_worlds.to_string()),
         ]),
         Row::new(vec![
-            Cell::from("rank by score/planet"),
-            Cell::from(app.config.rank_by_score_per_planet.to_string()),
+            Cell::from("rank order"),
+            Cell::from(app.config.rank_sort.label()),
         ]),
         Row::new(vec![
             Cell::from("industry upgrades"),
@@ -177,7 +177,7 @@ fn begin_edit_or_toggle(app: &mut App) {
             };
         }
         6 => app.config.include_core_worlds = !app.config.include_core_worlds,
-        7 => app.toggle_rank_sort(),
+        7 => app.config.rank_sort = app.config.rank_sort.next(),
         8 => {
             app.config.include_industry_upgrades = !app.config.include_industry_upgrades;
             app.mark_rank_stale();

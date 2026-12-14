@@ -7,6 +7,7 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 use crate::constants::ColonyItem;
+use crate::rank::RankSortMode;
 use crate::solver::{Balance, SolverSettings};
 
 // Config and DB locations are resolved per-user (with a dev fallback) by
@@ -32,14 +33,10 @@ pub struct TuiConfig {
     pub include_industry_upgrades: bool,
     #[serde(default)]
     pub allow_parallel_builds: bool,
-    #[serde(default = "default_rank_by_score_per_planet")]
-    pub rank_by_score_per_planet: bool,
+    #[serde(default)]
+    pub rank_sort: RankSortMode,
     pub db_path: PathBuf,
     pub starsector_dir: Option<PathBuf>,
-}
-
-fn default_rank_by_score_per_planet() -> bool {
-    true
 }
 
 fn default_include_industry_upgrades() -> bool {
@@ -59,7 +56,7 @@ impl Default for TuiConfig {
             include_core_worlds: false,
             include_industry_upgrades: true,
             allow_parallel_builds: false,
-            rank_by_score_per_planet: true,
+            rank_sort: RankSortMode::default(),
             db_path: crate::paths::default_db_path(),
             starsector_dir: None,
         }

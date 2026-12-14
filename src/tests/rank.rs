@@ -57,6 +57,7 @@ fn sort_rows_best_first_breaks_equal_scores_by_name() {
             system: "Beta".to_string(),
             planet_count: 1,
             score: 10.0,
+            score_per_year: 5.0,
             peak_income: 0.0,
             seconds: 0.0,
         },
@@ -64,6 +65,7 @@ fn sort_rows_best_first_breaks_equal_scores_by_name() {
             system: "Gamma".to_string(),
             planet_count: 1,
             score: 11.0,
+            score_per_year: 3.0,
             peak_income: 0.0,
             seconds: 0.0,
         },
@@ -71,6 +73,7 @@ fn sort_rows_best_first_breaks_equal_scores_by_name() {
             system: "Alpha".to_string(),
             planet_count: 1,
             score: 10.0,
+            score_per_year: 5.0,
             peak_income: 0.0,
             seconds: 0.0,
         },
@@ -80,6 +83,10 @@ fn sort_rows_best_first_breaks_equal_scores_by_name() {
     let names: Vec<&str> = rows.iter().map(|row| row.system.as_str()).collect();
 
     assert_eq!(names, vec!["Gamma", "Alpha", "Beta"]);
+
+    sort_rows_best_first(&mut rows, RankSortMode::ScorePerYear);
+    let names: Vec<&str> = rows.iter().map(|row| row.system.as_str()).collect();
+    assert_eq!(names, vec!["Alpha", "Beta", "Gamma"]);
 }
 
 #[test]
@@ -89,6 +96,7 @@ fn sort_rows_best_first_defaults_to_score_per_planet_shape() {
             system: "Wide".to_string(),
             planet_count: 4,
             score: 20.0,
+            score_per_year: 10.0,
             peak_income: 0.0,
             seconds: 0.0,
         },
@@ -96,6 +104,7 @@ fn sort_rows_best_first_defaults_to_score_per_planet_shape() {
             system: "Focused".to_string(),
             planet_count: 1,
             score: 8.0,
+            score_per_year: 8.0,
             peak_income: 0.0,
             seconds: 0.0,
         },
@@ -145,14 +154,19 @@ fn ranking_counts_existing_income_and_respects_the_colonization_budget() {
         System::new("Empty".into()),
         single_planet_system(planet.clone()),
     ] {
-        assert_eq!(estimate_rank(system, &balance, 120, settings), (0., 0.));
+        let empty = estimate_rank(system, &balance, 120, settings);
+        assert_eq!(
+            (empty.score, empty.score_per_year(), empty.peak_income()),
+            (0., 0., 0.)
+        );
     }
     planet.set_has_colony(true);
     planet.add_facility(crate::constants::FacilityType::Mining);
     let system = single_planet_system(planet);
-    let (_, now) = estimate_rank(system.clone(), &balance, 0, settings);
-    let (score, later) = estimate_rank(system, &balance, 24, settings);
-    assert!(score > 0. && later > now);
+    let now = estimate_rank(system.clone(), &balance, 0, settings);
+    let later = estimate_rank(system, &balance, 24, settings);
+    assert!(later.score > 0. && later.peak_income() > now.peak_income());
+    assert!((now.score_per_year() - 12. * now.score).abs() < 1e-9);
 }
 
 #[test]
@@ -183,14 +197,14 @@ fn rank_scores_are_independent_of_batching_and_worker_count() {
                     &mut |_| {},
                 )
                 .into_iter()
-                .map(|row| (row.system, row.score, row.peak_income))
+                .map(|row| (row.system, row.score, row.score_per_year, row.peak_income))
                 .collect::<Vec<_>>()
             })
     };
     let expected = run(1);
     assert!(expected
         .iter()
-        .any(|(_, score, peak)| *score > 0. && *peak > 0.));
+        .any(|(_, score, annual, peak)| *score > 0. && *annual > 0. && *peak > 0.));
     assert_eq!(expected, run(3));
 }
 
@@ -200,6 +214,7 @@ fn csv_preserves_names_and_subsecond_times() {
         system: "Corvus, East".into(),
         planet_count: 2,
         score: 123.456,
+        score_per_year: 41.152,
         peak_income: 432100.,
         seconds: 0.000983,
     };
@@ -213,6 +228,10 @@ fn csv_preserves_names_and_subsecond_times() {
             .unwrap()
             .unwrap();
         assert_eq!(parsed["system"], row.system);
+        assert_eq!(
+            parsed["score_per_year"].parse::<f64>().unwrap(),
+            row.score_per_year
+        );
         assert_eq!(parsed["seconds"].parse::<f64>().unwrap(), row.seconds);
         if detailed {
             assert_eq!(parsed["score_per_planet"].parse::<f64>().unwrap(), 61.728);

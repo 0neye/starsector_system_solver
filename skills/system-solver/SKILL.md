@@ -77,14 +77,15 @@ Ranking:
 - `--rank-scope discovered` limits to discovered systems.
 - `--discovery-definition at-least-one-surveyed|fully-surveyed` controls what
   discovered means.
-- `--rank-sort score-per-planet|total-score` selects the ordering shape.
+- `--rank-sort score-per-planet|score-per-year|total-score` selects the order.
 - `--rank-csv` emits machine-readable rows.
 
 Ranking uses a deterministic sample of construction schedules and the same
 Pareto scoring rule as `--solve`. Match the starting resources, horizon and
 build settings when solving a shortlisted system. `--time-limit` only affects
 solves. The CLI defaults to score per planet, and the CSV score column always
-contains total score.
+contains total score. Score per year divides each winning plan's contribution
+by its elapsed in-game years, with a minimum of one month.
 
 ## Interpreting Output
 

@@ -86,7 +86,7 @@ fn a_full_solve_recovers_the_ranked_peak() {
     }
     let settings = SolverSettings::default();
     let balance = Balance::new(5_000_000., 5, 1);
-    let (_, peak) = crate::solver::estimate_rank(system.clone(), &balance, 120, settings);
+    let peak = crate::solver::estimate_rank(system.clone(), &balance, 120, settings).peak_income();
     let start = State::new(balance, system);
     let points = search(&start, settings, 120);
     assert!(peak > 497_000.);
@@ -186,8 +186,9 @@ fn final_colony_can_spend_the_construction_reserve() {
     assert!((peak.income - 29_264.315_974_757_308).abs() < 1e-6);
     assert_eq!(peak.months, 4);
 
-    let (_, ranked_peak) =
-        crate::solver::estimate_rank(start.system().clone(), start.balance(), 4, settings);
+    let ranked_peak =
+        crate::solver::estimate_rank(start.system().clone(), start.balance(), 4, settings)
+            .peak_income();
     assert!((ranked_peak - peak.income).abs() < 1e-6);
 }
 

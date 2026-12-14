@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use crate::extract::db::{InfraRowDb, PlanetRowDb, SaveRow, SystemDiscovery};
 use crate::extract::model::SaveInfo;
-use crate::rank::{no_income_hint, sort_rows_best_first, RankRow, RankSortMode};
+use crate::rank::{no_income_hint, sort_rows_best_first, RankRow};
 use crate::solve::SolveOutcome;
-use crate::solver::pareto::{ParetoPoint, ParetoSolve};
+use crate::solver::pareto::ParetoSolve;
 use crate::solver::{Action, Metric, SolverPhase};
 use crate::system::System;
 
@@ -524,7 +524,7 @@ impl App {
             .filter(|row| filter.is_empty() || row.system.to_lowercase().contains(&filter))
             .cloned()
             .collect();
-        sort_rows_best_first(&mut rows, self.rank_sort_mode());
+        sort_rows_best_first(&mut rows, self.config.rank_sort);
         rows
     }
 
@@ -545,23 +545,11 @@ impl App {
         self.selected_system_name = None;
     }
 
-    pub fn toggle_rank_sort(&mut self) {
-        self.config.rank_by_score_per_planet = !self.config.rank_by_score_per_planet;
-    }
-
     pub fn mark_rank_stale(&mut self) {
         self.rank_cache.clear();
         self.rank_rows_stale = !self.rank_rows.is_empty();
         self.restore_solve_cache();
         self.status = "scores are stale (settings changed) - r to re-rank".to_string();
-    }
-
-    pub fn rank_sort_mode(&self) -> RankSortMode {
-        if self.config.rank_by_score_per_planet {
-            RankSortMode::ScorePerPlanet
-        } else {
-            RankSortMode::TotalScore
-        }
     }
 
     pub fn open_selected_system(&mut self) {
@@ -619,7 +607,7 @@ impl App {
 
     pub fn solve_result_count(&self) -> usize {
         match &self.solve_result {
-            Some(SolveResult::Pareto(solve)) => pareto_points(solve).count(),
+            Some(SolveResult::Pareto(solve)) => solve.points().count(),
             Some(SolveResult::Goal(Some(_)) | SolveResult::Maximize(Some(_))) => 1,
             _ => 0,
         }
@@ -670,7 +658,7 @@ impl App {
         let (target, income, stability, defense, months, actions) =
             match self.solve_result.as_ref()? {
                 SolveResult::Pareto(solve) => {
-                    let point = pareto_points(solve).nth(self.solve_result_selection)?;
+                    let point = solve.points().nth(self.solve_result_selection)?;
                     (
                         format!("{} floor {:.0}", point.kind.as_str(), point.floor),
                         point.income,
@@ -818,13 +806,6 @@ pub fn group_plan_actions(
         }
     }
     rows
-}
-
-pub fn pareto_points(solve: &ParetoSolve) -> impl Iterator<Item = &ParetoPoint> {
-    solve
-        .stability_frontier
-        .iter()
-        .chain(solve.defense_frontier.iter())
 }
 
 pub fn format_duration(duration: Duration) -> String {

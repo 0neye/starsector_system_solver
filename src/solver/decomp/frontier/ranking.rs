@@ -4,7 +4,7 @@
 use super::super::{PlanetScoreInputs, SystemScoreInputs, COLONIZE_COST};
 use super::*;
 use crate::constants::FACILITY_DATA;
-use crate::solver::pareto::assemble_solve;
+use crate::solver::pareto::{assemble_solve, ParetoSolve};
 use F::*;
 
 // Settled queues usually fit the long horizon. With less time the cost
@@ -880,25 +880,25 @@ pub(super) fn schedule(mut sites: Vec<Site>, initial: &State, clock: &Scheduler)
     bank
 }
 
-/// Estimate the full Pareto score and peak monthly income with a fixed
-/// proposal stream. Keep action replay available for validation.
+/// Estimate both frontiers with a fixed proposal stream. Keep action replay
+/// available for validation.
 pub(crate) fn estimate(
     system: System,
     balance: &Balance,
     horizon: i32,
     settings: SolverSettings,
-) -> (f64, f64) {
+) -> ParetoSolve {
     if horizon < 0
         || system.planets().is_empty()
         || (balance.credits() < COLONIZE_COST && !system.planets().values().any(Planet::has_colony))
     {
-        return (0., 0.);
+        return ParetoSolve::default();
     }
     let start = Instant::now();
     let deadline = Duration::MAX;
     let sites = ordered_sites(&system, balance, start, deadline);
     if sites.is_empty() {
-        return (0., 0.);
+        return ParetoSolve::default();
     }
     let initial = initial_state(system, balance);
     let hashes: Vec<_> = sites.iter().map(|s| s.hash).collect();
@@ -912,7 +912,7 @@ pub(crate) fn estimate(
     };
     let winners = schedule(sites, &initial, &clock);
     if clock.stopped() {
-        return (0., 0.);
+        return ParetoSolve::default();
     }
     let trace = std::env::var_os("SYSTEM_SOLVER_RANK_POINTS").is_some();
     let points = if trace || cfg!(any(test, debug_assertions)) {
@@ -932,6 +932,5 @@ pub(crate) fn estimate(
             );
         }
     }
-    let peak = points.iter().map(|p| p.income).fold(0.0, f64::max);
-    (assemble_solve(points).score, peak)
+    assemble_solve(points)
 }
