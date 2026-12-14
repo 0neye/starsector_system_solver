@@ -8,7 +8,7 @@ use ratatui::buffer::{Buffer, Cell};
 use ratatui::Terminal;
 
 use crate::constants::{ColonyItem, FacilityType};
-use crate::extract::db::SystemDiscovery;
+use crate::extract::db::{PlanetRowDb, SystemDiscovery};
 use crate::rank::RankRow;
 use crate::solve::{solve_goal, solve_maximize, SolveOutcome};
 use crate::solver::pareto::{
@@ -18,8 +18,9 @@ use crate::solver::state::format_action;
 use crate::solver::{Action, Goal, Metric};
 use crate::system::System;
 use crate::tui::app::{
-    filter_scope, format_system_time, group_plan_actions, solve_cache_key, App, Modal, RankCache,
-    ScopeMode, Screen, SolveFocus, SolveMode, SolveParams, SolveResult,
+    filter_scope, format_system_time, group_plan_actions, solve_cache_key, App, Modal,
+    PlanetDetail, RankCache, ScopeMode, Screen, SolveFocus, SolveMode, SolveParams, SolveResult,
+    SystemDetail,
 };
 use crate::tui::config::{DiscoveryDefinition, TuiConfig};
 use crate::tui::handle_key;
@@ -407,6 +408,67 @@ fn tui_sort_toggle_keeps_the_filtered_rank_and_saves_the_new_order() {
         handle_key(&mut app, KeyCode::Char(key).into());
     }
     cell_at(&render(&mut app, 72), "Filter: o_");
+}
+
+#[test]
+fn tui_planet_colors_survive_selection_and_compact_layouts() {
+    let mut app = App::new(TuiConfig::default(), None);
+    let mut system = SystemDetail {
+        name: "Alpha".into(),
+        planets: Vec::new(),
+        infrastructure: vec![],
+    };
+    for (name, kind, hazard, survey, owner) in [
+        ("East", "terran", 100., "FULL", "player"),
+        ("West", "lava", 300., "SEEN", "hegemony"),
+        (
+            "North",
+            "US_waterAtoll",
+            200.,
+            "PRELIMINARY",
+            "tahlan_legioinfernalis",
+        ),
+        ("South", "rocky_ice", 125., "NONE", "neutral"),
+    ] {
+        system.planets.push(PlanetDetail {
+            row: PlanetRowDb {
+                name: name.into(),
+                planet_type: kind.into(),
+                hazard_percent: hazard,
+                survey_level: Some(survey.into()),
+                owner_faction: Some(owner.into()),
+                ..Default::default()
+            },
+            conditions: vec![],
+        });
+    }
+    app.select_system(system.name.clone());
+    app.system_details.insert(system.name.clone(), system);
+    handle_key(&mut app, KeyCode::Char('3').into());
+    let compact = render(&mut app, 72);
+    handle_key(&mut app, KeyCode::Down.into());
+    let wide = render(&mut app, 120);
+    for labels in [
+        ["terran", "lava", "US_waterAtoll", "rocky_ice"],
+        ["100%", "300%", "200%", "125%"],
+        ["FULL", "SEEN", "PRELIMINARY", "NONE"],
+        ["player", "hegemony", "tahlan_legioinfernalis", "neutral"],
+    ] {
+        let colors = labels.map(|text| {
+            let color = cell_at(&compact, text).fg;
+            assert_eq!(cell_at(&wide, text).fg, color);
+            color
+        });
+        assert_eq!(
+            colors
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            4
+        );
+    }
+    assert_eq!(cell_at(&compact, "100%").fg, cell_at(&compact, "FULL").fg);
+    assert_eq!(cell_at(&wide, "200%").fg, cell_at(&wide, "PRELIMINARY").fg);
 }
 
 #[test]

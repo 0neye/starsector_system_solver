@@ -148,6 +148,12 @@ gold to mint (high) across the filtered list. Solve uses the same scale
 separately for income, stability and defense across all frontier points.
 A column with no variation stays neutral.
 
+On the System screen, hazard uses the same colors in every system. It runs
+from mint at 100% or below through gold at 200% to coral at 300% or above.
+A `?` marks an incomplete estimate. Survey labels progress from gray to
+blue (seen), gold (preliminary) and mint (full). Planet types and owners
+have consistent colors so you can spot them across systems.
+
 From a system, press `s` then Enter to run the solver. Press Tab to select
 a result and Enter to open its plan. Actions are colored by type. Space
 checks off a step, and `n` jumps to the next unchecked step.

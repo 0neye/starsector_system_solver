@@ -1,10 +1,89 @@
+use std::hash::BuildHasher;
+
 use crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::Color;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::Frame;
+use rustc_hash::FxBuildHasher;
+
+use crate::extract::db::PlanetRowDb;
 
 use super::super::app::{App, Modal, Screen};
-use super::selected_style;
+use super::{accent, colored_selection, gradient};
+
+const MUTED: Color = Color::Rgb(157, 168, 186);
+
+// Use the same hazard scale in every system, even for a single planet.
+fn hazard(row: &PlanetRowDb) -> Span<'static> {
+    let percent = row.hazard_percent;
+    if row.hazard_incomplete {
+        return Span::raw(format!("{percent:.0}%?"));
+    }
+    Span::styled(
+        format!("{percent:.0}%"),
+        gradient(((300. - percent) / 200.).clamp(0., 1.)),
+    )
+}
+
+fn survey(level: Option<&str>) -> Span<'_> {
+    let style = match level {
+        Some("FULL") => gradient(1.),
+        Some("PRELIMINARY") => gradient(0.5),
+        Some("SEEN") => accent(Color::Rgb(120, 179, 255)),
+        _ => accent(MUTED),
+    };
+    Span::styled(level.unwrap_or("-"), style)
+}
+
+// Modded IDs keep a stable, readable tint independent of row order and save.
+fn id_color(id: &str) -> Color {
+    let [r, g, b, ..] = FxBuildHasher.hash_one(id).to_le_bytes();
+    Color::Rgb(128 + r / 2, 128 + g / 2, 128 + b / 2)
+}
+
+fn owner(faction: Option<&str>) -> Span<'_> {
+    let id = faction.unwrap_or("-");
+    let color = match id {
+        "neutral" | "-" => MUTED,
+        "independent" => Color::Rgb(213, 218, 225),
+        "player" => Color::Rgb(99, 235, 224),
+        "hegemony" => Color::Rgb(255, 162, 78),
+        "persean" => Color::Rgb(246, 211, 94),
+        "tritachyon" => Color::Rgb(135, 196, 255),
+        "luddic_church" => Color::Rgb(100, 211, 132),
+        "luddic_path" => Color::Rgb(180, 255, 95),
+        "sindrian_diktat" => Color::Rgb(249, 140, 204),
+        "pirates" => Color::Rgb(255, 123, 114),
+        _ => id_color(id),
+    };
+    Span::styled(id, accent(color))
+}
+
+fn planet_type(id: &str) -> Span<'_> {
+    let kind = id.to_ascii_lowercase();
+    let color = if kind.contains("water") {
+        Color::Rgb(115, 172, 255)
+    } else if kind.contains("ice") || kind.contains("frozen") || kind.contains("cryo") {
+        Color::Rgb(150, 227, 255)
+    } else if kind.contains("lava") || kind.contains("volcanic") {
+        Color::Rgb(255, 137, 91)
+    } else if kind.contains("gas_giant") {
+        Color::Rgb(224, 172, 255)
+    } else if kind.contains("toxic") || kind.contains("acid") {
+        Color::Rgb(206, 234, 104)
+    } else if kind.contains("desert") || kind.contains("arid") {
+        Color::Rgb(247, 199, 128)
+    } else if kind.contains("barren") || kind.contains("rocky") {
+        Color::Rgb(183, 188, 202)
+    } else if kind.contains("terran") || kind.contains("jungle") {
+        Color::Rgb(108, 222, 156)
+    } else {
+        id_color(id)
+    };
+    Span::styled(id, accent(color))
+}
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let chunks = Layout::default()
@@ -31,42 +110,45 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         );
         return;
     };
-    let rows: Vec<Row<'_>> = detail
+    let owner_width = detail
         .planets
         .iter()
-        .map(|planet| {
-            Row::new(vec![
-                Cell::from(planet.row.name.clone()),
-                Cell::from(planet.row.planet_type.clone()),
-                Cell::from(format!("{:.0}%", planet.row.hazard_percent)),
-                Cell::from(
-                    planet
-                        .row
-                        .survey_level
-                        .clone()
-                        .unwrap_or_else(|| "-".to_string()),
-                ),
-                Cell::from(
-                    planet
-                        .row
-                        .owner_faction
-                        .clone()
-                        .unwrap_or_else(|| "-".to_string()),
-                ),
-                Cell::from(planet.conditions.join(", ")),
-            ])
-        })
-        .collect();
+        .filter_map(|p| p.row.owner_faction.as_deref())
+        .map(str::len)
+        .max()
+        .unwrap_or(0)
+        .clamp(7, 22) as u16;
+    // On narrow screens the selected planet's conditions remain in the detail pane.
+    let compact = area.width < 68 + owner_width;
+    let rows = detail.planets.iter().map(|planet| {
+        let row = &planet.row;
+        Row::new([
+            Cell::from(row.name.as_str()),
+            Cell::from(planet_type(&row.planet_type)),
+            Cell::from(hazard(row)),
+            Cell::from(survey(row.survey_level.as_deref())),
+            Cell::from(owner(row.owner_faction.as_deref())),
+            Cell::from(planet.conditions.join(", ")),
+        ])
+    });
     let mut state = TableState::default().with_selected(Some(app.system_planet_selection));
     let table = Table::new(
         rows,
         [
-            Constraint::Percentage(18),
-            Constraint::Length(14),
-            Constraint::Length(8),
-            Constraint::Length(12),
-            Constraint::Length(14),
-            Constraint::Percentage(40),
+            if compact {
+                Constraint::Fill(1)
+            } else {
+                Constraint::Percentage(21)
+            },
+            Constraint::Length(16),
+            Constraint::Length(6),
+            Constraint::Length(11),
+            Constraint::Length(owner_width),
+            if compact {
+                Constraint::Length(0)
+            } else {
+                Constraint::Fill(1)
+            },
         ],
     )
     .header(Row::new([
@@ -85,7 +167,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             ))
             .borders(Borders::ALL),
     )
-    .row_highlight_style(selected_style())
+    .row_highlight_style(colored_selection())
     .highlight_symbol("> ");
     frame.render_stateful_widget(table, chunks[0], &mut state);
 
@@ -93,32 +175,24 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         .planets
         .get(app.system_planet_selection)
         .map(|planet| {
-            format!(
-                "{} · {} · hazard {:.0}% · accessibility {}\nconditions: {}\nresources: farmland {:?}, ores {:?}, rare ores {:?}, volatiles {:?}, organics {:?}, ruins {:?}\ninfrastructure: {}",
-                planet.row.name,
-                planet.row.planet_type,
-                planet.row.hazard_percent,
-                planet
-                    .row
-                    .accessibility_percent
-                    .map(|v| format!("{v:.0}%"))
-                    .unwrap_or_else(|| "-".to_string()),
-                planet.conditions.join(", "),
-                planet.row.farmland,
-                planet.row.ores,
-                planet.row.rare_ores,
-                planet.row.volatiles,
-                planet.row.organics,
-                planet.row.ruins,
-                detail
-                    .infrastructure
-                    .iter()
-                    .map(|row| row.infrastructure_type.clone())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
+            let row = &planet.row;
+            let access = row.accessibility_percent.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "-".into());
+            let infrastructure = detail.infrastructure.iter().map(|r| r.infrastructure_type.as_str()).collect::<Vec<_>>().join(", ");
+            vec![
+                Line::from(vec![
+                    Span::raw(format!("{} · ", row.name)),
+                    planet_type(&row.planet_type),
+                    Span::raw(" · hazard "),
+                    hazard(row),
+                    Span::raw(format!(" · accessibility {access}")),
+                ]),
+                Line::from(format!("conditions: {}", planet.conditions.join(", "))),
+                Line::from(format!("resources: farmland {:?}, ores {:?}, rare ores {:?}, volatiles {:?}, organics {:?}, ruins {:?}",
+                    row.farmland, row.ores, row.rare_ores, row.volatiles, row.organics, row.ruins)),
+                Line::from(format!("infrastructure: {infrastructure}")),
+            ]
         })
-        .unwrap_or_else(|| "No planets in system.".to_string());
+        .unwrap_or_else(|| vec![Line::from("No planets in system.")]);
     frame.render_widget(
         Paragraph::new(body).wrap(Wrap { trim: true }).block(
             Block::default()

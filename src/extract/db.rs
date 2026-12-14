@@ -768,6 +768,7 @@ pub(crate) struct SystemRowDb {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(Default))]
 pub struct PlanetRowDb {
     pub(crate) id: i64,
     pub(crate) system_name: String,
