@@ -80,7 +80,13 @@ fn planet_type(id: &str) -> Span<'_> {
     } else if kind.contains("terran") || kind.contains("jungle") {
         Color::Rgb(108, 222, 156)
     } else {
-        id_color(id)
+        match kind.rsplit('_').next() {
+            Some("red" | "redwind" | "crimson" | "crimsonb") => Color::Rgb(255, 123, 114),
+            Some("azure" | "blue") => Color::Rgb(117, 188, 255),
+            Some("green") => Color::Rgb(120, 222, 131),
+            Some("purple") => Color::Rgb(193, 155, 255),
+            _ => id_color(id),
+        }
     };
     Span::styled(id, accent(color))
 }
