@@ -116,27 +116,31 @@ limit applies to each target.
 
 ### Ranking
 
-- `--rank`: rank systems by quick Pareto score. Ignores `--system`.
-- `--rank-system <RANK_SYSTEMS>`: repeatable case-insensitive substring filter.
-- `--rank-scorer <quick|template|bound>`: scorer. Default: `bound`.
-- `--rank-scope <all|discovered>`: systems considered before name filters.
-  Default: `all`.
-- `--discovery-definition <at-least-one-surveyed|fully-surveyed>`: discovery
-  rule for `--rank-scope discovered`. Default: `at-least-one-surveyed`.
-- `--include-core-worlds`: include core-world systems with discovered ranking.
-- `--rank-sort <score-per-planet|total-score>`: rank sorting mode. Default:
-  `score-per-planet`.
-- `--rank-csv`: emit `system,score,peak_income,seconds` CSV instead of the
-  human-readable table.
+Use `--rank` to shortlist systems. It ignores `--system`. The CLI and TUI
+both estimate the same Pareto score as `--solve`. Ranking tries a smaller
+sample of build orders, with a fixed amount of work for each input.
+`--time-limit` has no effect on the ranking.
 
-Ranking scores are deterministic orderings for shortlisting systems. They are
-not final colony values; use `--solve --system <NAME>` on finalists.
+| Option | Effect |
+| --- | --- |
+| `--rank-system <TEXT>` | Match any supplied substring, ignoring case. Repeat to include more systems. |
+| `--rank-scope <all\|discovered>` | Select systems before applying name filters. Defaults to `all`. |
+| `--discovery-definition <at-least-one-surveyed\|fully-surveyed>` | Choose the discovery rule. Defaults to `at-least-one-surveyed`. |
+| `--include-core-worlds` | Include core-world systems in the discovered scope. |
+| `--rank-sort <score-per-planet\|total-score>` | Default to total score divided by all planets in that system, with zero for empty systems. |
+| `--rank-csv` | Write `system,score,peak_income,seconds` to stdout. Score is always the total, even when sorting by score per planet. |
 
-Scorers:
+Each system gets its own copy of the starting balance. Its colonies share
+credits, upgrades, colony items and export markets. The ranker samples all
+11 stability and defense targets. Only income reached within the horizon
+counts. If a system has no existing colony and you have fewer than 125,000
+credits to settle one, its score is zero.
 
-- `bound`: credit-relaxed estimate of system potential and the default ranking scorer.
-- `quick`: budgeted real search.
-- `template`: instant template portfolio, typically a rough lower bound.
+Use `--solve --system <NAME>` with matching resources, horizon and construction
+settings for the finalists. Short horizons and tight budgets make the order
+of purchases especially important. The TUI seeds resources from the save,
+while the CLI uses its flag defaults. CSV times are per system and overlap
+because systems run in parallel.
 
 ## `extract`
 

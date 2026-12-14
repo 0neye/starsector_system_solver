@@ -7,17 +7,14 @@ pub mod progress;
 pub mod state;
 
 pub use bound::{credits_relaxed, BoundRow};
+pub(crate) use decomp::frontier::ranking::estimate as estimate_rank;
 pub use decomp::stats as decomp_stats;
 pub use decomp::{
     diagnose_maximize_gap, search_system_decomp, search_system_decomp_with_settings,
     search_system_maximize, search_system_maximize_with_settings,
 };
 pub use goal::{AStarSearchResult, Goal, Metric};
-pub use pareto::{
-    solve_pareto, solve_pareto_bound, solve_pareto_bound_with_settings, solve_pareto_quick,
-    solve_pareto_quick_with_settings, solve_pareto_template, solve_pareto_template_with_settings,
-    solve_pareto_with_settings,
-};
+pub use pareto::{solve_pareto, solve_pareto_with_settings};
 pub(crate) use state::improvement_story_point_cost;
 pub use state::{Action, Balance, State};
 
@@ -40,8 +37,7 @@ pub enum FacilityUpgradePlacement {
     /// actions.
     Greedy,
     /// Discover the built facility set once, allocate upgrades, then apply them
-    /// to the settled state without replaying the timeline. Intended for fast
-    /// ranking approximations.
+    /// to the settled state without replaying the timeline.
     LateApply,
     /// Include upgrades as soon as the target exists. The population search
     /// assigns them in the layout. The climb discovers them in a first pass.
@@ -55,7 +51,7 @@ pub enum PlanSearch {
     /// Deterministic best-improvement climbs over ranked seed plans.
     Climb,
     /// Evolve colony layouts and build queues, either for the whole
-    /// Pareto frontier or for a single goal. Ranking has its own profiles.
+    /// Pareto frontier or for a single goal. Ranking samples the same schedules with fixed work.
     #[default]
     Evolutionary,
 }

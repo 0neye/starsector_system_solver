@@ -60,36 +60,21 @@ SYSTEM_SOLVER_BOUND_MS=5000 cargo run   # budget per point
 Key CLI flags: `--income`, `--stability`, `--defense`, `--credits`, `--story-points`, `--alpha-cores`, `--item <NAME>` (repeatable), `--time-limit <MS>`, `--no-industry-upgrades`
 (SP improvements and industry/structure alpha cores are searched by default).
 
-`--time-limit` bounds search time. The default Pareto solve shares one deadline
+`--time-limit` bounds solve time. The default Pareto solve shares one deadline
 across all targets. All search drivers poll `solver::cancel` and replay winners
 after search. Single-objective results report `cutoff_occurred` if a time
 budget, including one for an earlier phase, limits the search. A cutoff can
 make results depend on machine speed and load.
 
 ```bash
-# Quick ranking: score every system with a reduced deterministic sweep (sparse
-# floors + mini-anchor repair climbs with a feasibility bridge), print best-first.
-# SYSTEM_SOLVER_RANK_POINTS=1: per-point income/months/profile trace (stderr).
+# Ranking samples funded schedules for all 11 floors with fixed work.
+# Match the balance, horizon and construction rules when comparing to --solve.
+# SYSTEM_SOLVER_RANK_POINTS=1 replays and traces the winning schedules to stderr.
 cargo run --release -- --db workspace/system_benchmark.db --rank
 cargo run --release -- --rank --rank-system askonia --rank-system corvus  # filter
 cargo run --release -- --rank --rank-csv > workspace/rank.csv  # machine-readable
 python workspace/rank_validation.py workspace/final_sweep.csv workspace/rank.csv   # rank-agreement gate vs full sweep
-# --rank-scorer picks the scorer (default `bound` = credit-relaxed estimate):
-#   bound    = floor-aware per-planet credit-relaxed estimate
-#              (solve_pareto_bound): floor-0 one-shot rationing, per-floor
-#              menus, integer average-floor DP, and flat-left AUC, then a
-#              pooled market-share correction: the ranking score is deflated
-#              by (greedy-subset pooled / additive)^(2/3) of the floor-0
-#              portfolio, interpolating between the additive ceiling and the
-#              fixed-portfolio pooled floor. Floor-0 rationing and the pooled
-#              correction are heuristic. Validate rank agreement and flag
-#              bound/full ratios below 1. The estimate cannot safely prune
-#              a full search that can reallocate upgrades at each floor.
-#   quick    = Tier-1 budgeted real search (solve_pareto_quick).
-#   template = instant template portfolio, no search
-#              (solve_pareto_template, ~ms/system, rougher ordering).
-cargo run --release -- --rank --rank-scorer quick
-cargo run --release -- --rank --rank-scorer template
+cargo run --release -- --rank --rank-scope discovered --rank-sort total-score
 ```
 
 ### Game data source
@@ -136,9 +121,18 @@ count. Once stability reaches its cap of 10, only timing and action count
 can improve. A final pass removes purchases only if replay confirms a
 better result under this ordering.
 
-Ranking, explicit `SYSTEM_SOLVER_PLAN=climb` comparisons and the greedy
-and late upgrade-placement experiments use the `SystemPlan` simulator and
-hill climb in `solver/decomp.rs`. Ranking uses reduced search profiles.
+Ranking (`solver/decomp/frontier/ranking.rs`) prices colonies against
+other exporters in the system. A dynamic program combines layouts at each
+safety floor, counting only settled colonies in averages. The scheduler
+tests the most promising combinations on the actual balance and horizon.
+If funding or build time falls short it tries cheaper layouts and revised
+queues. Only simulated outcomes enter `assemble_solve`. Systems run in
+parallel with deterministic work per system, independent of `--time-limit`.
+Keep CSV and callback ordering reproducible across worker counts.
+
+Explicit `SYSTEM_SOLVER_PLAN=climb` comparisons and the greedy and late
+upgrade-placement experiments use the `SystemPlan` simulator and hill climb
+in `solver/decomp.rs`.
 
 ### Key types
 
@@ -163,9 +157,8 @@ weighted supply); `System::gross_income_and_upkeep()` sums the vectors and
 divides once. Anything recombining per-planet economy data (e.g.
 `SystemScoreInputs` in `solver/decomp.rs`) must combine in supply space and
 divide at system scope. `Planet::get_gross_income()` is the standalone
-single-colony view (denominator `sector + own supply`); the per-planet bound
-in `solver/pareto.rs` stays a valid upper bound because `p/(S+p)` is
-subadditive. Exported units per resource are capped at
+single-colony view (denominator `sector + own supply`). Exported units per
+resource are capped at
 `floor(accessibility/10)` at colony scope (cross-faction export capacity)
 before accessibility weighting. Tests: `src/tests/economy.rs`.
 

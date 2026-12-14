@@ -2,11 +2,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use crate::rank::{
-    filter_system_names, rank_systems, score_per_planet, sort_rows_best_first, RankRow, RankScorer,
+    filter_system_names, rank_systems, score_per_planet, sort_rows_best_first, RankRow,
     RankSortMode,
 };
-use crate::solver::pareto::ParetoSolve;
-use crate::solver::SolverSettings;
+use crate::solver::{estimate_rank, Balance, SolverSettings};
 use crate::system::System;
 
 use super::support::{rich_balance, single_planet_system, PlanetBuilder};
@@ -20,17 +19,6 @@ fn system_map(names: &[&str]) -> HashMap<String, System> {
         .iter()
         .map(|name| ((*name).to_string(), named_system(name)))
         .collect()
-}
-
-fn solve_with_score(score: f64) -> ParetoSolve {
-    ParetoSolve {
-        stability_frontier: Vec::new(),
-        defense_frontier: Vec::new(),
-        stability_auc: 0.0,
-        defense_auc: 0.0,
-        score,
-        recommendation: None,
-    }
 }
 
 #[test]
@@ -68,19 +56,22 @@ fn sort_rows_best_first_breaks_equal_scores_by_name() {
         RankRow {
             system: "Beta".to_string(),
             planet_count: 1,
-            solve: solve_with_score(10.0),
+            score: 10.0,
+            peak_income: 0.0,
             seconds: 0.0,
         },
         RankRow {
             system: "Gamma".to_string(),
             planet_count: 1,
-            solve: solve_with_score(11.0),
+            score: 11.0,
+            peak_income: 0.0,
             seconds: 0.0,
         },
         RankRow {
             system: "Alpha".to_string(),
             planet_count: 1,
-            solve: solve_with_score(10.0),
+            score: 10.0,
+            peak_income: 0.0,
             seconds: 0.0,
         },
     ];
@@ -97,13 +88,15 @@ fn sort_rows_best_first_defaults_to_score_per_planet_shape() {
         RankRow {
             system: "Wide".to_string(),
             planet_count: 4,
-            solve: solve_with_score(20.0),
+            score: 20.0,
+            peak_income: 0.0,
             seconds: 0.0,
         },
         RankRow {
             system: "Focused".to_string(),
             planet_count: 1,
-            solve: solve_with_score(8.0),
+            score: 8.0,
+            peak_income: 0.0,
             seconds: 0.0,
         },
     ];
@@ -127,8 +120,6 @@ fn rank_systems_streams_callback_in_name_order_before_returning() {
         &rich_balance(),
         &names,
         0,
-        1,
-        RankScorer::Template,
         SolverSettings::default(),
         &mut |row| {
             assert!(!returned.get(), "callback should fire before return");
@@ -139,4 +130,90 @@ fn rank_systems_streams_callback_in_name_order_before_returning() {
 
     assert_eq!(streamed.into_inner(), vec!["Alpha", "Beta"]);
     assert_eq!(rows.len(), 2);
+}
+
+#[test]
+fn ranking_counts_existing_income_and_respects_the_colonization_budget() {
+    let settings = SolverSettings::default();
+    let balance = Balance::new(0., 5, 1);
+    let mut planet = PlanetBuilder::new("Home")
+        .deposit("ores", 3.)
+        .prop("accessibility percent", 100.)
+        .build();
+    for system in [
+        System::new("Empty".into()),
+        single_planet_system(planet.clone()),
+    ] {
+        assert_eq!(estimate_rank(system, &balance, 120, settings), (0., 0.));
+    }
+    planet.set_has_colony(true);
+    planet.add_facility(crate::constants::FacilityType::Mining);
+    let system = single_planet_system(planet);
+    let (_, now) = estimate_rank(system.clone(), &balance, 0, settings);
+    let (score, later) = estimate_rank(system, &balance, 24, settings);
+    assert!(score > 0. && later > now);
+}
+
+#[test]
+fn rank_scores_are_independent_of_batching_and_worker_count() {
+    let run = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let mut systems = system_map(&["A", "B", "C", "D", "E"]);
+                systems.get_mut("A").unwrap().add_planet(
+                    PlanetBuilder::new("A II")
+                        .deposit("ores", 2.)
+                        .prop("accessibility percent", 90.)
+                        .build(),
+                );
+                let names = filter_system_names(&systems, &[]).unwrap();
+                let mut balance = Balance::new(5_000_000., 7, 2);
+                balance.add_colony_item(crate::constants::ColonyItem::DealmakerHolosuite);
+                rank_systems(
+                    &systems,
+                    &balance,
+                    &names,
+                    120,
+                    SolverSettings::default(),
+                    &mut |_| {},
+                )
+                .into_iter()
+                .map(|row| (row.system, row.score, row.peak_income))
+                .collect::<Vec<_>>()
+            })
+    };
+    let expected = run(1);
+    assert!(expected
+        .iter()
+        .any(|(_, score, peak)| *score > 0. && *peak > 0.));
+    assert_eq!(expected, run(3));
+}
+
+#[test]
+fn csv_preserves_names_and_subsecond_times() {
+    let row = RankRow {
+        system: "Corvus, East".into(),
+        planet_count: 2,
+        score: 123.456,
+        peak_income: 432100.,
+        seconds: 0.000983,
+    };
+    for detailed in [false, true] {
+        let mut data = Vec::new();
+        crate::rank::write_csv(&mut data, std::slice::from_ref(&row), detailed).unwrap();
+        let mut reader = csv::Reader::from_reader(data.as_slice());
+        let parsed = reader
+            .deserialize::<HashMap<String, String>>()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed["system"], row.system);
+        assert_eq!(parsed["seconds"].parse::<f64>().unwrap(), row.seconds);
+        if detailed {
+            assert_eq!(parsed["score_per_planet"].parse::<f64>().unwrap(), 61.728);
+        }
+    }
 }

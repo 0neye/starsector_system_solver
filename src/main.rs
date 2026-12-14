@@ -24,15 +24,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 use constants::ColonyItem;
 use extract::db::Db;
 use extract::locate;
-use planet::Planet;
 use rank::{
-    filter_system_names, peak_income, rank_systems, score_per_planet, sort_rows_best_first,
-    RankScorer, RankSortMode,
+    filter_system_names, rank_systems, score_per_planet, sort_rows_best_first, RankSortMode,
 };
 use solver::Action;
 use solver::{
-    diagnose_maximize_gap, search_system_decomp, search_system_maximize,
-    solve_pareto_with_settings, Balance, Goal, Metric, SolverSettings, State,
+    diagnose_maximize_gap, solve_pareto_with_settings, Balance, Goal, Metric, SolverSettings, State,
 };
 use std::collections::HashMap;
 use std::error::Error;
@@ -105,25 +102,18 @@ struct Cli {
     #[arg(long = "item")]
     items: Vec<ColonyItem>,
 
-    /// Solver time budget in milliseconds (shared across all targets for --solve)
+    /// Solver time budget in milliseconds (shared by --solve targets, unused by --rank)
     #[arg(long, default_value_t = 25_000)]
     time_limit: u32,
 
-    /// Rank systems by quick Pareto score (sparse floors, reduced search; see
-    /// workspace/QUICK_RANKING_DESIGN.md). Ranks every system in the DB unless
-    /// `--rank-system` filters are given. Ignores `--system`.
+    /// Estimate Pareto scores with a fixed sample of affordable schedules.
+    /// Use --solve for a deeper search on a shortlisted system.
     #[arg(long)]
     rank: bool,
 
     /// Substring filter for `--rank` (repeatable; case-insensitive, any match)
     #[arg(long = "rank-system")]
     rank_systems: Vec<String>,
-
-    /// Rank with a credit-relaxed estimate (`bound`, the default), a
-    /// budgeted search (`quick`), or fixed portfolios (`template`).
-    /// Use `--solve` for a full search on the shortlisted systems.
-    #[arg(long = "rank-scorer", value_enum, default_value_t = RankScorer::Bound)]
-    rank_scorer: RankScorer,
 
     /// Which systems `--rank` considers before name filters are applied.
     #[arg(long = "rank-scope", value_enum, default_value_t = RankScope::All)]
@@ -422,13 +412,6 @@ fn run_solve(
     }
 }
 
-/// `--rank`: score every selected system with a quick Pareto sweep and print
-/// them best-first. `scorer` selects the strategy (see [`RankScorer`]): `Quick`
-/// is the Tier-1 budgeted search; `Template` and `Bound` are the Tier-0 instant
-/// scorers (in practice a lower and an upper bound on the score). All are
-/// deterministic and meant for *ordering* systems, not as final numbers —
-/// `--solve` on the chosen system gives the real frontier. See
-/// workspace/QUICK_RANKING_DESIGN.md.
 #[allow(clippy::too_many_arguments)]
 fn run_rank(
     systems: &HashMap<String, System>,
@@ -440,12 +423,10 @@ fn run_rank(
     discovery_definition: DiscoveryDefinition,
     include_core_worlds: bool,
     horizon: i32,
-    time_limit: u32,
     csv: bool,
-    scorer: RankScorer,
     sort_mode: RankSortMode,
     settings: SolverSettings,
-) {
+) -> Result<(), Box<dyn Error>> {
     let names = rank_names(
         systems,
         db_path,
@@ -466,42 +447,26 @@ fn run_rank(
     }
 
     eprintln!(
-        "Ranking {} systems ({scorer:?} scorer, {sort_mode:?} sort, horizon {horizon} months)...",
+        "Ranking {} systems ({sort_mode:?} sort, horizon {horizon} months)...",
         names.len()
     );
 
-    let mut ranked = rank_systems(
-        systems,
-        balance,
-        &names,
-        horizon,
-        time_limit,
-        scorer,
-        settings,
-        &mut |row| {
-            eprintln!(
-                "  [{}] score {:.1} ({:.1}/planet) in {:.1}s",
-                row.system,
-                row.solve.score,
-                score_per_planet(row),
-                row.seconds
-            );
-        },
+    let started = std::time::Instant::now();
+    let mut ranked = rank_systems(systems, balance, &names, horizon, settings, &mut |_| {});
+    if sort_mode == RankSortMode::TotalScore {
+        sort_rows_best_first(&mut ranked, sort_mode);
+    }
+    eprintln!(
+        "Ranked {} systems in {:.3}s",
+        ranked.len(),
+        started.elapsed().as_secs_f64()
     );
-    sort_rows_best_first(&mut ranked, sort_mode);
-
+    if ranked.iter().all(|r| r.peak_income == 0.0) {
+        eprintln!("No positive income found. Check starting credits and horizon.");
+    }
     if csv {
-        println!("system,score,peak_income,seconds");
-        for row in &ranked {
-            println!(
-                "{},{:.3},{:.0},{:.2}",
-                row.system,
-                row.solve.score,
-                peak_income(&row.solve),
-                row.seconds
-            );
-        }
-        return;
+        rank::write_csv(io::stdout().lock(), &ranked, false)?;
+        return Ok(());
     }
 
     println!(
@@ -510,20 +475,18 @@ fn run_rank(
     );
     for (i, row) in ranked.iter().enumerate() {
         println!(
-            "{:<3} {:<24} {:>7}  {:>8.1}  {:>10.1}  {:>12.0}  {:>6.1}s",
+            "{:<3} {:<24} {:>7}  {:>8.1}  {:>10.1}  {:>12.0}  {:>5.1}ms",
             i + 1,
             row.system,
             row.planet_count,
-            row.solve.score,
+            row.score,
             score_per_planet(row),
-            peak_income(&row.solve),
-            row.seconds,
+            row.peak_income,
+            row.seconds * 1000.0,
         );
     }
-    println!(
-        "\nQuick scores are deterministic approximations meant for ordering; run\n\
-         --solve --system <NAME> on the system you pick for the real frontier."
-    );
+    println!("\nRun --solve --system <NAME> to refine the estimate and see build plans.");
+    Ok(())
 }
 
 /// Build a representative starting balance (generous credits plus a couple of
@@ -619,7 +582,7 @@ fn verify_decomp(systems: &HashMap<String, System>, settings: SolverSettings) {
 /// `SYSTEM_SOLVER_NO_UPGRADES=1` disables improvements/alpha-core installs
 /// (matches the CLI's `--no-industry-upgrades`).
 fn run_bound(systems: &HashMap<String, System>, horizon: i32, time_limit: u32) {
-    use solver::decomp::{SearchProfile, SystemPlan};
+    use solver::decomp::SystemPlan;
     use solver::pareto::{
         measure_point_seeded, FrontierKind, ParetoPoint, DEFENSE_FLOORS, STABILITY_FLOORS,
     };
@@ -659,21 +622,10 @@ fn run_bound(systems: &HashMap<String, System>, horizon: i32, time_limit: u32) {
             settings,
             warm_greedy,
             &[],
-            SearchProfile::FULL,
         );
         let cross: Vec<SystemPlan> = warm_greedy.iter().cloned().collect();
         let bound = measure_point_seeded(
-            system,
-            relaxed,
-            kind,
-            floor,
-            floors,
-            horizon,
-            time_limit,
-            settings,
-            warm_bound,
-            &cross,
-            SearchProfile::FULL,
+            system, relaxed, kind, floor, floors, horizon, time_limit, settings, warm_bound, &cross,
         );
         (greedy, bound)
     }
@@ -1270,7 +1222,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let settings = SolverSettings {
         include_industry_upgrades: cli.include_industry_upgrades,
         allow_parallel_builds: cli.parallel_builds,
-        // Ranking selects its own reduced profiles.
         plan_search: production_plan_search(),
         ..Default::default()
     };
@@ -1380,12 +1331,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             cli.discovery_definition,
             cli.include_core_worlds,
             cli.horizon,
-            cli.time_limit,
             cli.rank_csv,
-            cli.rank_scorer,
             cli.rank_sort,
             settings,
-        );
+        )?;
         return Ok(());
     }
 

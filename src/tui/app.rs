@@ -1,24 +1,19 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::extract::db::{InfraRowDb, PlanetRowDb, SaveRow, SystemDiscovery};
 use crate::extract::model::SaveInfo;
-use crate::rank::{peak_income, sort_rows_best_first, RankRow, RankScorer, RankSortMode};
+use crate::rank::{sort_rows_best_first, RankRow, RankSortMode};
 use crate::solve::SolveOutcome;
-use crate::solver::pareto::{FrontierKind, ParetoPoint, ParetoSolve};
+use crate::solver::pareto::{ParetoPoint, ParetoSolve};
 use crate::solver::{Action, Metric, SolverPhase};
 use crate::system::System;
 
-use super::config::{default_rank_scorer, BalanceSignature, DiscoveryDefinition, TuiConfig};
+use super::config::{BalanceSignature, DiscoveryDefinition, TuiConfig};
 use super::jobs::{Job, JobEvent, JobOutput, JobRunner};
 
 const AUTO_RANK_SCOPE_LIMIT: usize = 50;
-const QUICK_SECONDS_PER_SYSTEM: f64 = 10.0;
-const BOUND_SECONDS_PER_SYSTEM: f64 = 1.0;
-const TEMPLATE_SECONDS_PER_SYSTEM: f64 = 0.15;
-pub const DEFAULT_TUI_RANK_SCORER: RankScorer = default_rank_scorer();
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Saves,
@@ -32,7 +27,6 @@ pub enum Screen {
 pub enum Modal {
     Help,
     Settings,
-    Scorer,
     RankSort,
     SpoilerConfirm,
     QuitConfirm,
@@ -63,9 +57,7 @@ pub struct SystemDetail {
 #[derive(Debug, Clone)]
 pub struct RankCache {
     pub save: String,
-    pub scorer: RankScorer,
     pub rows: Vec<RankRow>,
-    pub stale: bool,
     pub signature: BalanceSignature,
 }
 
@@ -170,8 +162,6 @@ pub struct App {
     pub discovery: Vec<SystemDiscovery>,
     pub scope_mode: ScopeMode,
     pub spoiler_confirmed: bool,
-    pub scorer: RankScorer,
-    pub scorer_picker_original: Option<RankScorer>,
     pub rank_sort_picker_original: Option<bool>,
     pub rank_sort_picker_selected: Option<String>,
     pub rank_rows: Vec<RankRow>,
@@ -209,7 +199,6 @@ pub struct App {
 impl App {
     pub fn new(config: TuiConfig, status: Option<String>) -> Self {
         let solve_params = SolveParams::from_config(&config);
-        let scorer = config.rank_scorer;
         Self {
             config,
             config_path: crate::paths::config_path(),
@@ -222,8 +211,6 @@ impl App {
             discovery: Vec::new(),
             scope_mode: ScopeMode::Discovered,
             spoiler_confirmed: false,
-            scorer,
-            scorer_picker_original: None,
             rank_sort_picker_original: None,
             rank_sort_picker_selected: None,
             rank_rows: Vec::new(),
@@ -322,8 +309,31 @@ impl App {
 
     pub fn tick(&mut self) {
         self.spinner = self.spinner.wrapping_add(1);
-        for event in self.job.drain() {
+        let events = self.job.drain();
+        self.apply_events(events);
+    }
+
+    pub(crate) fn apply_events(&mut self, events: Vec<JobEvent>) {
+        // Keep the best result at the top until the user navigates. Resolve
+        // selection once per frame, even for a burst of hundreds of results.
+        let selected = if self.rank_selection != 0
+            && events.iter().any(|e| matches!(e, JobEvent::RankRow(_)))
+        {
+            self.visible_rank_rows()
+                .get(self.rank_selection)
+                .map(|r| r.system.clone())
+        } else {
+            None
+        };
+        for event in events {
             self.apply_event(event);
+        }
+        if let Some(name) = selected {
+            self.rank_selection = self
+                .visible_rank_rows()
+                .iter()
+                .position(|r| r.system == name)
+                .unwrap_or(0);
         }
     }
 
@@ -333,16 +343,15 @@ impl App {
             JobEvent::SolverProgress(phase) => {
                 self.job_phase = Some(phase);
             }
-            JobEvent::RankRow(row) => {
-                self.push_rank_row(row);
-            }
+            JobEvent::RankRow(row) => self.rank_rows.push(row),
             JobEvent::Done(output) => {
                 let cancelled = self.job.is_cancelling();
                 self.job.clear();
                 self.job_phase = None;
                 if cancelled {
-                    // Partial result from a cancelled solve/rank: discard so
-                    // caches never hold truncated results.
+                    if matches!(output, JobOutput::RankComplete(..)) {
+                        self.restore_rank();
+                    }
                     self.status = "cancelled".to_string();
                 } else {
                     self.apply_output(output);
@@ -381,6 +390,7 @@ impl App {
                 }
             }
             JobOutput::Extracted(save) => {
+                self.rank_cache.retain(|c| c.save != save.dir_name);
                 self.active_save = Some(save.clone());
                 self.active_screen = Screen::Rank;
                 self.status = format!("extracted {}", save.dir_name);
@@ -398,7 +408,8 @@ impl App {
                 let seeded = player_balance
                     .map(|balance| self.seed_balance_from_save(balance))
                     .unwrap_or(false);
-                self.rank_rows = self.cached_rows_for_active().unwrap_or_default();
+                self.restore_rank();
+                self.first_rank_entry = true;
                 self.status = if seeded {
                     format!(
                         "loaded {} systems · balance seeded from save (editable in Setup)",
@@ -409,27 +420,26 @@ impl App {
                 };
                 self.maybe_auto_rank();
             }
-            JobOutput::RankComplete(rows) => {
+            JobOutput::RankComplete(rows, signature) => {
                 self.rank_rows = rows;
+                if signature != self.config.balance_signature() {
+                    self.mark_rank_stale();
+                    return;
+                }
                 self.rank_rows_stale = false;
-                let save = self
-                    .active_save
-                    .as_ref()
-                    .map(|s| s.dir_name.clone())
-                    .unwrap_or_default();
-                self.rank_cache.retain(|cache| {
-                    !(cache.save == save
-                        && cache.scorer == self.scorer
-                        && cache.signature == self.config.balance_signature())
-                });
-                self.rank_cache.push(RankCache {
-                    save,
-                    scorer: self.scorer,
-                    rows: self.rank_rows.clone(),
-                    stale: false,
-                    signature: self.config.balance_signature(),
-                });
-                self.status = format!("ranked {} systems", self.rank_rows.len());
+                if let Some(save) = &self.active_save {
+                    self.rank_cache.retain(|c| c.save != save.dir_name);
+                    self.rank_cache.push(RankCache {
+                        save: save.dir_name.clone(),
+                        rows: self.rank_rows.clone(),
+                        signature,
+                    });
+                }
+                self.status = if self.rank_rows.iter().all(|r| r.peak_income == 0.0) {
+                    "No positive income found. Check credits and horizon in Setup.".to_string()
+                } else {
+                    format!("ranked {} systems", self.rank_rows.len())
+                };
             }
             JobOutput::SolveComplete { key, result } => {
                 self.solve_result = Some(result.clone());
@@ -449,7 +459,11 @@ impl App {
     }
 
     pub fn start_rank(&mut self) {
-        let names = self.visible_scope_names();
+        if self.job.is_running() {
+            self.status = "a job is running - wait or cancel".to_string();
+            return;
+        }
+        let names: Vec<_> = self.visible_scope_names().into_iter().cloned().collect();
         if names.is_empty() {
             self.status = "no systems in current scope".to_string();
             return;
@@ -461,11 +475,7 @@ impl App {
         self.start_job(Job::Rank {
             systems: self.systems.clone(),
             names,
-            balance: self.config.balance(),
-            horizon: self.config.horizon_months,
-            time_limit: self.config.solver_time_budget_ms,
-            scorer: self.scorer,
-            settings: self.config.solver_settings(),
+            config: self.config.clone(),
         });
     }
 
@@ -478,15 +488,11 @@ impl App {
         if count <= AUTO_RANK_SCOPE_LIMIT {
             self.start_rank();
         } else {
-            self.status = format!(
-                "press r to rank ~{} systems (~{})",
-                count,
-                format_duration(estimate_rank_cost(count, self.scorer))
-            );
+            self.status = format!("press r to rank {count} systems");
         }
     }
 
-    pub fn visible_scope_names(&self) -> Vec<String> {
+    pub fn visible_scope_names(&self) -> Vec<&String> {
         filter_scope(
             &self.discovery,
             self.config.discovery_definition,
@@ -495,17 +501,16 @@ impl App {
         )
         .into_iter()
         .filter(|name| self.systems.contains_key(*name))
-        .cloned()
         .collect()
     }
 
     pub fn visible_rank_rows(&self) -> Vec<RankRow> {
-        let scope = self.visible_scope_names();
+        let scope: HashSet<_> = self.visible_scope_names().into_iter().collect();
         let filter = self.rank_filter.to_lowercase();
         let mut rows: Vec<RankRow> = self
             .rank_rows
             .iter()
-            .filter(|row| scope.iter().any(|name| name == &row.system))
+            .filter(|row| scope.contains(&row.system))
             .filter(|row| filter.is_empty() || row.system.to_lowercase().contains(&filter))
             .cloned()
             .collect();
@@ -513,84 +518,21 @@ impl App {
         rows
     }
 
-    fn push_rank_row(&mut self, row: RankRow) {
-        let selected = self
-            .visible_rank_rows()
-            .get(self.rank_selection)
-            .map(|r| r.system.clone())
-            .or_else(|| self.selected_system_name.clone());
-        self.rank_rows
-            .retain(|existing| existing.system != row.system);
-        self.rank_rows.push(row);
-        let mode = self.rank_sort_mode();
-        sort_rows_best_first(&mut self.rank_rows, mode);
-        if let Some(name) = selected {
-            let rows = self.visible_rank_rows();
-            if let Some(index) = rows.iter().position(|row| row.system == name) {
-                self.rank_selection = index;
-                self.selected_system_name = Some(name);
-                return;
-            }
-        }
-        self.rank_selection = self
-            .rank_selection
-            .min(self.visible_rank_rows().len().saturating_sub(1));
-    }
-
-    fn cached_rows_for_active(&self) -> Option<Vec<RankRow>> {
-        let save = self.active_save.as_ref()?.dir_name.as_str();
-        self.rank_cache
-            .iter()
-            .find(|cache| {
-                cache.save == save
-                    && cache.scorer == self.scorer
-                    && cache.signature == self.config.balance_signature()
+    fn restore_rank(&mut self) {
+        let signature = self.config.balance_signature();
+        self.rank_rows = self
+            .active_save
+            .as_ref()
+            .and_then(|save| {
+                self.rank_cache
+                    .iter()
+                    .find(|cache| cache.save == save.dir_name && cache.signature == signature)
             })
             .map(|cache| cache.rows.clone())
-    }
-
-    pub fn move_scorer_picker(&mut self, delta: i32) {
-        let scorers = [RankScorer::Quick, RankScorer::Template, RankScorer::Bound];
-        let current = scorers
-            .iter()
-            .position(|scorer| *scorer == self.scorer)
-            .unwrap_or(0);
-        let next = if delta < 0 {
-            current.saturating_sub(1)
-        } else {
-            (current + 1).min(scorers.len().saturating_sub(1))
-        };
-        self.scorer = scorers[next];
-    }
-
-    pub fn close_scorer_picker(&mut self) {
-        let original = self.scorer_picker_original.take();
-        self.modal = None;
-        if original == Some(self.scorer) {
-            return;
-        }
-
-        let previously_selected = self
-            .visible_rank_rows()
-            .get(self.rank_selection)
-            .map(|row| row.system.clone())
-            .or_else(|| self.selected_system_name.clone());
-        if let Some(rows) = self.cached_rows_for_active() {
-            // A signature-matching cache hit is fresh by definition.
-            self.rank_rows = rows;
-            self.rank_rows_stale = false;
-            let visible = self.visible_rank_rows();
-            self.rank_selection = previously_selected
-                .and_then(|name| visible.iter().position(|row| row.system == name))
-                .unwrap_or(0);
-        }
-        self.config.rank_scorer = self.scorer;
-        match self.config.save(&self.config_path) {
-            Ok(()) => {
-                self.status = format!("scorer: {} - r to re-rank", scorer_name(self.scorer));
-            }
-            Err(err) => self.status = err,
-        }
+            .unwrap_or_default();
+        self.rank_rows_stale = false;
+        self.rank_selection = 0;
+        self.selected_system_name = None;
     }
 
     pub fn open_rank_sort_picker(&mut self) {
@@ -655,11 +597,9 @@ impl App {
     }
 
     pub fn mark_rank_stale(&mut self) {
-        for cache in &mut self.rank_cache {
-            cache.stale = true;
-        }
+        self.rank_cache.clear();
         self.rank_rows_stale = !self.rank_rows.is_empty();
-        self.status = "scores are stale (balance changed) - r to re-rank".to_string();
+        self.status = "scores are stale (settings changed) - r to re-rank".to_string();
     }
 
     pub fn rank_sort_mode(&self) -> RankSortMode {
@@ -814,17 +754,10 @@ impl App {
 
     pub fn export_rank_csv(&mut self) {
         let rows = self.visible_rank_rows();
-        let mut out = String::from("system,planets,score,score_per_planet,peak_income,seconds\n");
-        for row in &rows {
-            out.push_str(&format!(
-                "{},{},{:.3},{:.3},{:.0},{:.2}\n",
-                row.system,
-                row.planet_count,
-                row.solve.score,
-                crate::rank::score_per_planet(row),
-                peak_income(&row.solve),
-                row.seconds
-            ));
+        let mut out = Vec::new();
+        if let Err(err) = crate::rank::write_csv(&mut out, &rows, true) {
+            self.status = format!("export failed: {err}");
+            return;
         }
         match std::fs::write("rank_tui.csv", out) {
             Ok(()) => self.status = "exported rank_tui.csv".to_string(),
@@ -893,15 +826,6 @@ pub fn filter_scope(
         })
         .map(|row| &row.system_name)
         .collect()
-}
-
-pub fn estimate_rank_cost(system_count: usize, scorer: RankScorer) -> Duration {
-    let seconds = match scorer {
-        RankScorer::Quick => QUICK_SECONDS_PER_SYSTEM,
-        RankScorer::Bound => BOUND_SECONDS_PER_SYSTEM,
-        RankScorer::Template => TEMPLATE_SECONDS_PER_SYSTEM,
-    };
-    Duration::from_secs_f64(system_count as f64 * seconds)
 }
 
 pub fn solve_cache_key(
@@ -987,14 +911,6 @@ fn civil_from_days(days_since_unix_epoch: i64) -> (i32, u32, u32) {
     let month = mp + if mp < 10 { 3 } else { -9 };
     let year = y + if month <= 2 { 1 } else { 0 };
     (year as i32, month as u32, day as u32)
-}
-
-fn scorer_name(scorer: RankScorer) -> &'static str {
-    match scorer {
-        RankScorer::Quick => "quick",
-        RankScorer::Template => "template",
-        RankScorer::Bound => "bound",
-    }
 }
 
 fn rank_sort_name(mode: RankSortMode) -> &'static str {

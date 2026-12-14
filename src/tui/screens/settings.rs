@@ -6,7 +6,7 @@ use ratatui::Frame;
 use crate::constants::ColonyItem;
 use crate::tui::config::DiscoveryDefinition;
 
-use super::super::app::{App, Modal};
+use super::super::app::App;
 use super::selected_style;
 
 const BASE_FIELDS: usize = 12;
@@ -253,7 +253,7 @@ fn edit(app: &mut App, value: String) {
 
 fn commit_edit(app: &mut App) {
     let input = app.settings_input.trim().to_string();
-    let mut balance_changed = false;
+    let before = app.config.balance_signature();
     let mut parse_failed = false;
     // Numeric fields: a failed parse keeps the editor open with feedback
     // instead of silently discarding the input.
@@ -262,7 +262,6 @@ fn commit_edit(app: &mut App) {
             match input.parse() {
                 Ok(v) => {
                     $target = v;
-                    balance_changed = true;
                 }
                 Err(_) => parse_failed = true,
             }
@@ -274,7 +273,10 @@ fn commit_edit(app: &mut App) {
         2 => numeric!(app.config.alpha_cores),
         3 => numeric!(app.config.horizon_months),
         4 => numeric!(app.config.solver_time_budget_ms),
-        10 => app.config.db_path = input.as_str().into(),
+        10 => {
+            app.config.db_path = input.as_str().into();
+            app.rank_cache.clear();
+        }
         11 => {
             app.config.starsector_dir = if input.is_empty() {
                 None
@@ -293,7 +295,6 @@ fn commit_edit(app: &mut App) {
                             .colony_items
                             .insert(item.name().to_string(), count);
                     }
-                    balance_changed = true;
                 }
                 Err(_) => parse_failed = true,
             }
@@ -305,7 +306,7 @@ fn commit_edit(app: &mut App) {
         return;
     }
     app.settings_editing = false;
-    if balance_changed {
+    if before != app.config.balance_signature() {
         app.mark_rank_stale();
     }
 }

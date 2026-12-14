@@ -1,12 +1,12 @@
 use crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
 
-use crate::rank::{peak_income, score_per_planet, RankScorer, RankSortMode};
+use crate::rank::{score_per_planet, RankSortMode};
 
-use super::super::app::{estimate_rank_cost, format_duration, App, Modal, ScopeMode};
+use super::super::app::{App, Modal, ScopeMode};
 use super::selected_style;
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
@@ -14,7 +14,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let total = app.systems.len();
     let scope_count = app.visible_scope_names().len();
     let header = format!(
-        "Rank{} · scope: {} ({} of {}) · scorer: {:?} · sort: {} · {}",
+        "Rank{} · scope: {} ({} of {}) · sort: {} · {}",
         if app.rank_rows_stale {
             " [STALE - r to re-rank]"
         } else {
@@ -26,18 +26,13 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         },
         scope_count,
         total,
-        app.scorer,
         if app.config.rank_by_score_per_planet {
             "score/planet"
         } else {
             "score"
         },
-        if visible.is_empty() {
-            format!(
-                "press r to rank ~{} systems (~{})",
-                scope_count,
-                format_duration(estimate_rank_cost(scope_count, app.scorer))
-            )
+        if visible.is_empty() && !app.job.is_running() && app.rank_filter.is_empty() {
+            "r to rank".to_string()
         } else {
             format!("{} rows", visible.len())
         }
@@ -48,10 +43,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             Cell::from((idx + 1).to_string()),
             Cell::from(row.system.clone()),
             Cell::from(row.planet_count.to_string()),
-            Cell::from(format!("{:.1}", row.solve.score)),
+            Cell::from(format!("{:.1}", row.score)),
             Cell::from(format!("{:.1}", score_per_planet(row))),
-            Cell::from(format!("{:.0}", peak_income(&row.solve))),
-            Cell::from(format!("{:.1}s", row.seconds)),
+            Cell::from(format!("{:.0}", row.peak_income)),
+            Cell::from(format!("{:.1}ms", 1000.0 * row.seconds)),
         ]));
     }
     let mut state = TableState::default().with_selected(Some(
@@ -90,29 +85,6 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         let popup = Rect::new(area.x + 2, area.y + area.height.saturating_sub(3), 40, 3);
         frame.render_widget(block, popup);
     }
-}
-
-pub fn draw_scorer(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let text = [
-        ("quick", "slow-ish real search; best ordering signal"),
-        ("template", "instant rough lower-bound portfolio"),
-        ("bound", "about 1s/system credit-relaxed estimate"),
-    ]
-    .into_iter()
-    .map(|(name, desc)| {
-        let marker = if scorer_name(app.scorer) == name {
-            "> "
-        } else {
-            "  "
-        };
-        format!("{marker}{name:<9} {desc}")
-    })
-    .collect::<Vec<_>>()
-    .join("\n");
-    frame.render_widget(
-        Paragraph::new(text).block(Block::default().title("Scorer").borders(Borders::ALL)),
-        area,
-    );
 }
 
 pub fn draw_sort(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -166,35 +138,15 @@ pub fn handle_key(app: &mut App, code: KeyCode) {
             app.rank_selection = app.rank_selection.saturating_sub(1)
         }
         KeyCode::Char('/') => {
+            app.rank_selection = 0;
             app.editing_filter = true;
             app.rank_filter.clear();
         }
         KeyCode::Char('r') => app.start_rank(),
-        KeyCode::Char('c') => {
-            app.scorer_picker_original = Some(app.scorer);
-            app.modal = Some(Modal::Scorer);
-        }
         KeyCode::Char('o') => app.open_rank_sort_picker(),
         KeyCode::Char('u') => cycle_scope(app),
         KeyCode::Char('x') => app.export_rank_csv(),
         KeyCode::Enter => app.open_selected_system(),
-        _ => {}
-    }
-}
-
-pub fn handle_scorer_key(app: &mut App, code: KeyCode) {
-    match code {
-        KeyCode::Char('j') | KeyCode::Down => app.move_scorer_picker(1),
-        KeyCode::Char('k') | KeyCode::Up => app.move_scorer_picker(-1),
-        KeyCode::Enter => app.close_scorer_picker(),
-        KeyCode::Esc => {
-            // Cancel: revert to the scorer that was active when the picker
-            // opened (Enter commits).
-            if let Some(original) = app.scorer_picker_original {
-                app.scorer = original;
-            }
-            app.close_scorer_picker();
-        }
         _ => {}
     }
 }
@@ -210,6 +162,7 @@ pub fn handle_sort_key(app: &mut App, code: KeyCode) {
 }
 
 fn cycle_scope(app: &mut App) {
+    app.rank_selection = 0;
     match app.scope_mode {
         ScopeMode::Discovered => {
             if app.spoiler_confirmed {
@@ -219,13 +172,5 @@ fn cycle_scope(app: &mut App) {
             }
         }
         ScopeMode::All => app.scope_mode = ScopeMode::Discovered,
-    }
-}
-
-fn scorer_name(scorer: RankScorer) -> &'static str {
-    match scorer {
-        RankScorer::Quick => "quick",
-        RankScorer::Template => "template",
-        RankScorer::Bound => "bound",
     }
 }

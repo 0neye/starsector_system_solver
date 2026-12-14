@@ -7,7 +7,6 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 use crate::constants::ColonyItem;
-use crate::rank::RankScorer;
 use crate::solver::{Balance, SolverSettings};
 
 // Config and DB locations are resolved per-user (with a dev fallback) by
@@ -35,14 +34,8 @@ pub struct TuiConfig {
     pub allow_parallel_builds: bool,
     #[serde(default = "default_rank_by_score_per_planet")]
     pub rank_by_score_per_planet: bool,
-    #[serde(default = "default_rank_scorer")]
-    pub rank_scorer: RankScorer,
     pub db_path: PathBuf,
     pub starsector_dir: Option<PathBuf>,
-}
-
-pub const fn default_rank_scorer() -> RankScorer {
-    RankScorer::Bound
 }
 
 fn default_rank_by_score_per_planet() -> bool {
@@ -67,7 +60,6 @@ impl Default for TuiConfig {
             include_industry_upgrades: true,
             allow_parallel_builds: false,
             rank_by_score_per_planet: true,
-            rank_scorer: default_rank_scorer(),
             db_path: crate::paths::default_db_path(),
             starsector_dir: None,
         }
@@ -130,7 +122,6 @@ impl TuiConfig {
             alpha_cores: self.alpha_cores,
             colony_items: self.colony_items.clone(),
             horizon_months: self.horizon_months,
-            solver_time_budget_ms: self.solver_time_budget_ms,
             include_industry_upgrades: self.include_industry_upgrades,
             allow_parallel_builds: self.allow_parallel_builds,
         }
@@ -144,7 +135,6 @@ pub struct BalanceSignature {
     alpha_cores: u32,
     colony_items: BTreeMap<String, u32>,
     horizon_months: i32,
-    solver_time_budget_ms: u32,
     include_industry_upgrades: bool,
     allow_parallel_builds: bool,
 }

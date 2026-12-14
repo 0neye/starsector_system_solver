@@ -5,19 +5,19 @@ use std::time::Duration;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::constants::{ColonyItem, FacilityType};
-use crate::extract::db::{SaveRow, SystemDiscovery};
-use crate::rank::{RankRow, RankScorer};
+use crate::extract::db::SystemDiscovery;
+use crate::rank::RankRow;
 use crate::solve::{solve_goal, solve_maximize};
-use crate::solver::pareto::ParetoSolve;
 use crate::solver::state::format_action;
 use crate::solver::{Action, Goal, Metric};
 use crate::system::System;
 use crate::tui::app::{
-    estimate_rank_cost, filter_scope, format_system_time, group_plan_actions, solve_cache_key, App,
-    Modal, RankCache, ScopeMode, Screen, SolveMode, SolveParams, DEFAULT_TUI_RANK_SCORER,
+    filter_scope, format_system_time, group_plan_actions, solve_cache_key, App, Modal, RankCache,
+    ScopeMode, Screen, SolveMode, SolveParams,
 };
 use crate::tui::config::{DiscoveryDefinition, TuiConfig};
 use crate::tui::handle_key;
+use crate::tui::jobs::{JobEvent, JobOutput};
 
 use super::support::{rich_balance, single_planet_system, PlanetBuilder};
 
@@ -38,17 +38,6 @@ fn discovery(
     }
 }
 
-fn solve_with_score(score: f64) -> ParetoSolve {
-    ParetoSolve {
-        stability_frontier: Vec::new(),
-        defense_frontier: Vec::new(),
-        stability_auc: 0.0,
-        defense_auc: 0.0,
-        score,
-        recommendation: None,
-    }
-}
-
 fn rank_row(system: &str, score: f64) -> RankRow {
     rank_row_with_planets(system, score, 1)
 }
@@ -57,7 +46,8 @@ fn rank_row_with_planets(system: &str, score: f64, planet_count: usize) -> RankR
     RankRow {
         system: system.to_string(),
         planet_count,
-        solve: solve_with_score(score),
+        score,
+        peak_income: score * 1000.0,
         seconds: 0.1,
     }
 }
@@ -86,7 +76,6 @@ fn tui_ctrl_c_quits_from_every_screen_and_modal() {
             None,
             Some(Modal::Help),
             Some(Modal::Settings),
-            Some(Modal::Scorer),
             Some(Modal::RankSort),
             Some(Modal::SpoilerConfirm),
             Some(Modal::QuitConfirm),
@@ -139,20 +128,6 @@ fn tui_ctrl_c_quits_during_text_editing() {
         assert!(app.solve_input.is_empty());
         assert!(app.settings_input.is_empty());
     }
-}
-
-#[test]
-fn tui_plain_c_opens_the_scorer_picker() {
-    let mut app = App::new(TuiConfig::default(), None);
-    app.active_screen = Screen::Rank;
-
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
-    );
-
-    assert!(!app.should_quit);
-    assert_eq!(app.modal, Some(Modal::Scorer));
 }
 
 #[test]
@@ -288,62 +263,18 @@ fn tui_scope_filters_discovery_definition_and_core_worlds() {
 }
 
 #[test]
-fn tui_rank_cost_estimate_matches_m1_constants() {
-    assert_eq!(
-        estimate_rank_cost(3, RankScorer::Quick),
-        Duration::from_secs(30)
-    );
-    assert_eq!(
-        estimate_rank_cost(3, RankScorer::Bound),
-        Duration::from_secs(3)
-    );
-    assert_eq!(
-        estimate_rank_cost(10, RankScorer::Template),
-        Duration::from_millis(1500)
-    );
-}
-
-#[test]
-fn tui_defaults_to_bound_rank_scorer() {
-    let app = App::new(TuiConfig::default(), None);
-
-    assert_eq!(DEFAULT_TUI_RANK_SCORER, RankScorer::Bound);
-    assert_eq!(TuiConfig::default().rank_scorer, RankScorer::Bound);
-    assert_eq!(app.scorer, RankScorer::Bound);
-
-    let mut config = TuiConfig::default();
-    config.rank_scorer = RankScorer::Template;
-    let app = App::new(config, None);
-    assert_eq!(app.scorer, RankScorer::Template);
-}
-
-#[test]
-fn tui_mark_rank_stale_marks_existing_caches() {
+fn tui_balance_change_invalidates_cached_scores() {
     let config = TuiConfig::default();
     let mut app = App::new(config.clone(), None);
     app.rank_cache.push(RankCache {
         save: "save_alpha".to_string(),
-        scorer: RankScorer::Quick,
-        rows: vec![RankRow {
-            system: "Alpha".to_string(),
-            planet_count: 1,
-            solve: ParetoSolve {
-                stability_frontier: Vec::new(),
-                defense_frontier: Vec::new(),
-                stability_auc: 0.0,
-                defense_auc: 0.0,
-                score: 1.0,
-                recommendation: None,
-            },
-            seconds: 0.1,
-        }],
-        stale: false,
+        rows: vec![rank_row("Alpha", 1.0)],
         signature: config.balance_signature(),
     });
 
     app.mark_rank_stale();
 
-    assert!(app.rank_cache[0].stale);
+    assert!(app.rank_cache.is_empty());
     assert!(app.status.contains("scores are stale"));
 }
 
@@ -358,19 +289,7 @@ fn tui_rank_rows_stale_indicator_tracks_displayed_rows() {
     app.mark_rank_stale();
     assert!(!app.rank_rows_stale);
 
-    app.rank_rows.push(RankRow {
-        system: "Alpha".to_string(),
-        planet_count: 1,
-        solve: ParetoSolve {
-            stability_frontier: Vec::new(),
-            defense_frontier: Vec::new(),
-            stability_auc: 0.0,
-            defense_auc: 0.0,
-            score: 1.0,
-            recommendation: None,
-        },
-        seconds: 0.1,
-    });
+    app.rank_rows.push(rank_row("Alpha", 1.0));
     app.mark_rank_stale();
     assert!(app.rank_rows_stale);
 }
@@ -488,56 +407,6 @@ fn solve_wrappers_replay_tiny_fixture_results() {
 }
 
 #[test]
-fn tui_scorer_change_restores_cached_rows_and_resets_missing_selection() {
-    let config = TuiConfig::default();
-    let signature = config.balance_signature();
-    let path = temp_config_path("scorer_change");
-    let mut app = App::new(config, None);
-    app.set_config_path_for_test(path.clone());
-    app.active_save = Some(SaveRow {
-        id: 1,
-        dir_name: "save_alpha".to_string(),
-        path: String::new(),
-        character_name: "Alpha".to_string(),
-        save_date: String::new(),
-        game_version: String::new(),
-        character_level: 1,
-        extracted_at: String::new(),
-    });
-    app.systems
-        .insert("Alpha".to_string(), System::new("Alpha".to_string()));
-    app.systems
-        .insert("Beta".to_string(), System::new("Beta".to_string()));
-    app.discovery = vec![
-        discovery("Alpha", 1, 1, 1, false),
-        discovery("Beta", 1, 1, 1, false),
-    ];
-    app.rank_rows = vec![rank_row("Alpha", 1.0), rank_row("Beta", 2.0)];
-    app.rank_selection = 1;
-    app.scorer_picker_original = Some(RankScorer::Quick);
-    app.scorer = RankScorer::Template;
-    app.rank_cache.push(RankCache {
-        save: "save_alpha".to_string(),
-        scorer: RankScorer::Template,
-        rows: vec![rank_row("Alpha", 10.0)],
-        stale: false,
-        signature,
-    });
-
-    app.close_scorer_picker();
-
-    assert_eq!(app.rank_rows.len(), 1);
-    assert_eq!(app.rank_rows[0].system, "Alpha");
-    assert_eq!(app.rank_selection, 0);
-    assert_eq!(app.status, "scorer: template - r to re-rank");
-
-    let (loaded, status) = TuiConfig::load(&path);
-    let _ = std::fs::remove_file(&path);
-    assert_eq!(status, None);
-    assert_eq!(loaded.rank_scorer, RankScorer::Template);
-}
-
-#[test]
 fn tui_format_system_time_renders_utc_date() {
     assert_eq!(format_system_time(std::time::UNIX_EPOCH), "1970-01-01");
     let recent = std::time::UNIX_EPOCH + Duration::from_secs(1_717_200_000);
@@ -552,7 +421,6 @@ fn tui_config_round_trips_toml() {
         story_points: 7,
         discovery_definition: DiscoveryDefinition::FullySurveyed,
         include_core_worlds: true,
-        rank_scorer: RankScorer::Quick,
         colony_items: BTreeMap::from([("soil nanites".to_string(), 2)]),
         starsector_dir: Some(PathBuf::from(r"C:\Games\Starsector")),
         ..Default::default()
@@ -579,4 +447,67 @@ fn tui_startup_starsector_dir_override_is_saved_to_config() {
     assert_eq!(load_status, None);
     assert_eq!(config.starsector_dir, Some(starsector_dir.clone()));
     assert_eq!(loaded.starsector_dir, Some(starsector_dir));
+}
+
+#[test]
+fn tui_streaming_rank_follows_best_then_preserves_selection_and_checks_settings() {
+    let mut app = App::new(TuiConfig::default(), None);
+    for name in ["A", "B", "C", "D"] {
+        app.systems.insert(name.into(), System::new(name.into()));
+        app.discovery.push(discovery(name, 1, 1, 1, false));
+    }
+    let original = app.config.balance_signature();
+    app.apply_events(vec![JobEvent::RankRow(rank_row("A", 1.))]);
+    app.apply_events(vec![JobEvent::RankRow(rank_row("B", 2.))]);
+    assert_eq!(app.visible_rank_rows()[app.rank_selection].system, "B");
+    app.rank_selection = 1;
+    app.apply_events(vec![
+        JobEvent::RankRow(rank_row("C", 3.)),
+        JobEvent::RankRow(rank_row("D", 4.)),
+    ]);
+    assert_eq!(app.visible_rank_rows()[app.rank_selection].system, "A");
+    app.config.horizon_months = 8;
+    app.apply_events(vec![JobEvent::Done(JobOutput::RankComplete(
+        app.rank_rows.clone(),
+        original,
+    ))]);
+    assert!(app.rank_rows_stale);
+    assert!(app.rank_cache.is_empty());
+}
+
+#[test]
+#[ignore = "uses process-global cancellation and progress; run alone"]
+fn cancelling_a_rerank_restores_the_last_complete_results() {
+    let mut app = App::new(TuiConfig::default(), None);
+    app.active_save = Some(crate::extract::db::SaveRow {
+        id: 1,
+        dir_name: "campaign".into(),
+        path: String::new(),
+        character_name: String::new(),
+        save_date: String::new(),
+        game_version: String::new(),
+        character_level: 1,
+        extracted_at: String::new(),
+    });
+    app.systems.insert(
+        "A".into(),
+        single_planet_system(PlanetBuilder::new("A I").build()),
+    );
+    app.discovery.push(discovery("A", 1, 1, 1, false));
+    let previous = rank_row("A", 15.);
+    app.apply_events(vec![JobEvent::Done(JobOutput::RankComplete(
+        vec![previous.clone()],
+        app.config.balance_signature(),
+    ))]);
+    app.start_rank();
+    app.cancel_job();
+    let start = std::time::Instant::now();
+    while app.job.is_running() {
+        app.tick();
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::yield_now();
+    }
+    crate::solver::cancel::clear();
+    assert_eq!(app.status, "cancelled");
+    assert_eq!(app.visible_rank_rows()[0].score, previous.score);
 }

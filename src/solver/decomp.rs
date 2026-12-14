@@ -4,8 +4,8 @@
 //! layouts and build orders. Its single-objective driver optimizes one
 //! metric within a horizon or looks for the earliest feasible month.
 //!
-//! The `SystemPlan` hill climb below serves the ranking profiles,
-//! explicit climb comparisons and alternative upgrade placements.
+//! The `SystemPlan` hill climb below serves explicit climb comparisons
+//! and alternative upgrade placements.
 
 pub(super) mod frontier;
 
@@ -81,70 +81,6 @@ const MAX_SIM_ITERS: u32 = 5_000;
 /// A wall-clock cutoff or cancellation can stop the climb earlier.
 const MAX_NODES_PER_SEED: u32 = 200_000;
 const TOP_SEED_CLIMBS: usize = 8;
-
-/// Node budgets for single-objective searches. The full Pareto search
-/// shares its population across floors and uses separate stopping rules.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct SearchProfile {
-    pub top_seed_climbs: usize,
-    pub max_nodes_per_seed: u32,
-    /// Repair mode: when extra (warm) seeds are supplied, skip planet-set seed
-    /// generation and climb only from them. Falls back to full generation when
-    /// no warm seed exists (e.g. a chain's first point).
-    pub warm_seeds_only: bool,
-}
-
-impl SearchProfile {
-    pub const FULL: Self = Self {
-        top_seed_climbs: TOP_SEED_CLIMBS,
-        max_nodes_per_seed: MAX_NODES_PER_SEED,
-        warm_seeds_only: false,
-    };
-    /// Quick-ranking anchor point: full seeding, but only the best 2 seeds are
-    /// climbed (the report showed most seeds converge into the same basins).
-    pub const QUICK: Self = Self {
-        top_seed_climbs: 2,
-        max_nodes_per_seed: 50_000,
-        warm_seeds_only: false,
-    };
-    /// Quick-ranking repair point: a mini-anchor. Full planet-set seeding plus
-    /// the chain's warm plan, top-2 climbs at a reduced node cap. Warm-only
-    /// 2k-node repairs compounded the anchor's error on large systems (Beta
-    /// Bhel undershot the reference 22-34% per point with upgrades on).
-    pub const QUICK_REPAIR: Self = Self {
-        top_seed_climbs: 2,
-        max_nodes_per_seed: 10_000,
-        warm_seeds_only: false,
-    };
-    /// Bound-ranker per-planet solves: full seeding but a single climbed
-    /// seed. The bound's solves are warm-chained (the previous floor's /
-    /// allocation's plan is force-included past truncation), so the second
-    /// climb mostly re-finds the same basin; dropping it roughly halves the
-    /// per-solve cost. Income losses show up directly in the bound/full
-    /// ratio gate, which is how this profile is validated.
-    pub const BOUND: Self = Self {
-        top_seed_climbs: 1,
-        max_nodes_per_seed: MAX_NODES_PER_SEED,
-        warm_seeds_only: false,
-    };
-    /// Tier-0 "instant paint": score the fixed template portfolio — the
-    /// planet-set seeds (max-build-out plus each single-planet drop, in both
-    /// free-port variants, see [`planet_set_seed_plans`]) — and take the best,
-    /// with **no** hill-climb at all. `max_nodes_per_seed: 1` makes
-    /// [`lazy_hill_climb`] return before evaluating a single neighbor, so each
-    /// floor costs only one forced simulation per template (roughly linear in
-    /// planets → milliseconds per system). The same templates run on every
-    /// system, so the approximation error is correlated across systems, which
-    /// is what rank preservation wants. Because it never climbs, its result for
-    /// one solve lower-bounds `QUICK`'s from the same seeds (sweep-level scores
-    /// are only empirically ordered — the warm chains diverge). See
-    /// `workspace/QUICK_RANKING_DESIGN.md`.
-    pub const TEMPLATE: Self = Self {
-        top_seed_climbs: 1,
-        max_nodes_per_seed: 1,
-        warm_seeds_only: false,
-    };
-}
 
 /// Static facts about the search instance, computed once per solve and threaded
 /// through seed generation and neighbor enumeration. Everything here is
@@ -2688,7 +2624,7 @@ fn score_plans(
         .collect()
 }
 
-/// Run the seeded hill climb for a ranking or an explicit comparison.
+/// Run the seeded hill climb for explicit comparisons.
 ///
 /// First [`planet_set_seed_plans`] generates planet-set basins (a maximal
 /// "colonize everything" plan is often infeasible for a system-wide goal). Then
@@ -2709,7 +2645,6 @@ fn decomp_search_objective(
     time_limit: u32,
     settings: SolverSettings,
     extra_seeds: &[SystemPlan],
-    profile: SearchProfile,
 ) -> (Option<AStarSearchResult>, Option<SystemPlan>) {
     let start = Instant::now();
     let deadline = Duration::from_millis(time_limit as u64);
@@ -2717,11 +2652,7 @@ fn decomp_search_objective(
     progress::emit(SolverPhase::Seeding);
 
     let ctx = SearchContext::new(initial_state);
-    let mut seed_plans = if profile.warm_seeds_only && !extra_seeds.is_empty() {
-        Vec::new()
-    } else {
-        planet_set_seed_plans(initial_state, &ctx, objective, start, deadline)
-    };
+    let mut seed_plans = planet_set_seed_plans(initial_state, &ctx, objective, start, deadline);
     seed_plans.extend(extra_seeds.iter().cloned());
     if seed_plans.is_empty() {
         return (None, None);
@@ -2759,7 +2690,7 @@ fn decomp_search_objective(
         }
         true
     });
-    ranked.truncate(profile.top_seed_climbs);
+    ranked.truncate(TOP_SEED_CLIMBS);
     let mut selected_keys: HashSet<PlanKey> =
         ranked.iter().map(|(plan, _)| plan_key(plan)).collect();
     for (plan, score) in warm_scored {
@@ -2789,7 +2720,7 @@ fn decomp_search_objective(
                 objective,
                 settings,
                 seed,
-                profile.max_nodes_per_seed,
+                MAX_NODES_PER_SEED,
                 &cache,
                 start,
                 deadline,
@@ -2798,14 +2729,10 @@ fn decomp_search_objective(
         .collect();
 
     let nodes_searched = seed_evals + climbed.iter().map(|(_, _, nodes)| *nodes).sum::<u32>();
-    // Cutoff: a seed exhausted its node budget (deterministic; pathological
-    // only for FULL, routine for the capped QUICK_* profiles), or the hard
-    // wall-clock deadline / cooperative cancel stopped the climbs early
-    // (machine-dependent best-effort result).
     let cutoff_occurred = should_stop(start, deadline)
         || climbed
             .iter()
-            .any(|(_, _, nodes)| *nodes >= profile.max_nodes_per_seed);
+            .any(|(_, _, nodes)| *nodes >= MAX_NODES_PER_SEED);
     let (best_plan, best, _) = match climbed.into_iter().reduce(|best, cand| {
         if is_better(objective, &cand.1, &cand.0, &best.1, &best.0) {
             cand
@@ -2866,15 +2793,7 @@ pub fn decomp_search_with_settings(
     if settings.uses_schedule_search() {
         return frontier::single::search(initial_state, &objective, time_limit, settings);
     }
-    decomp_search_objective(
-        initial_state,
-        &objective,
-        time_limit,
-        settings,
-        &[],
-        SearchProfile::FULL,
-    )
-    .0
+    decomp_search_objective(initial_state, &objective, time_limit, settings, &[]).0
 }
 
 /// Maximize-mode entry: find the plan whose state has the highest `metric` value
@@ -2923,12 +2842,10 @@ pub fn decomp_search_maximize_with_settings(
         time_limit,
         settings,
         &[],
-        SearchProfile::FULL,
     )
     .0
 }
 
-#[allow(clippy::too_many_arguments)] // threaded search context
 pub(crate) fn decomp_search_maximize_seeded(
     initial_state: &mut State,
     metric: Metric,
@@ -2937,21 +2854,13 @@ pub(crate) fn decomp_search_maximize_seeded(
     time_limit: u32,
     settings: SolverSettings,
     extra_seeds: &[SystemPlan],
-    profile: SearchProfile,
 ) -> (Option<AStarSearchResult>, Option<SystemPlan>) {
     let objective = Objective::Maximize {
         metric,
         floors,
         horizon_months,
     };
-    decomp_search_objective(
-        initial_state,
-        &objective,
-        time_limit,
-        settings,
-        extra_seeds,
-        profile,
-    )
+    decomp_search_objective(initial_state, &objective, time_limit, settings, extra_seeds)
 }
 
 /// Joint solve: optimize one combined plan over the whole system on a shared
@@ -3019,33 +2928,6 @@ pub fn search_system_maximize_with_settings(
     )
     .into_iter()
     .collect()
-}
-
-/// Seeded maximize-mode joint solve. Extra plans are scored/ranked with the
-/// generated seeds, then the best climbed plan is returned for Pareto warm-start
-/// chaining.
-#[allow(clippy::too_many_arguments)] // threaded search context
-pub(crate) fn search_system_maximize_seeded(
-    initial_state: &mut State,
-    metric: Metric,
-    floors: &Goal,
-    horizon_months: i32,
-    time_limit: u32,
-    settings: SolverSettings,
-    extra_seeds: &[SystemPlan],
-    profile: SearchProfile,
-) -> (Vec<AStarSearchResult>, Option<SystemPlan>) {
-    let (result, best_plan) = decomp_search_maximize_seeded(
-        initial_state,
-        metric,
-        floors,
-        horizon_months,
-        time_limit,
-        settings,
-        extra_seeds,
-        profile,
-    );
-    (result.into_iter().collect(), best_plan)
 }
 
 /// One-shot diagnostic for the maximize local-minimum gap (see

@@ -777,8 +777,7 @@ pub(in crate::solver::decomp) fn search(
     }
     progress::emit(SolverPhase::Seeding);
     let balance = state.balance();
-    let mut initial = State::new(balance.clone(), state.system().clone());
-    initial.refresh_income();
+    let initial = initial_state(state.system().clone(), balance);
     let target = Target::new(objective);
     let initial_outcome = snapshot(&initial, 0, 0, 0);
     let winner = target.meets(initial_outcome).then(|| Winner {

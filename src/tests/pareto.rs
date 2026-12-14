@@ -159,6 +159,10 @@ fn final_colony_can_spend_the_construction_reserve() {
     // proceeds to settle the other planet in the final month.
     assert!((peak.income - 29_264.315_974_757_308).abs() < 1e-6);
     assert_eq!(peak.months, 4);
+
+    let (_, ranked_peak) =
+        crate::solver::estimate_rank(start.system().clone(), start.balance(), 4, settings);
+    assert!((ranked_peak - peak.income).abs() < 1e-6);
 }
 
 #[test]

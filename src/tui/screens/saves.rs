@@ -85,6 +85,10 @@ pub fn handle_key(app: &mut App, code: KeyCode) {
 }
 
 fn activate_or_extract(app: &mut App) {
+    if app.job.is_running() {
+        app.status = "wait for the current job or cancel it first".to_string();
+        return;
+    }
     let Some(save) = app.saves.get(app.save_selection).cloned() else {
         return;
     };

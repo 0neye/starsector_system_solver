@@ -27,7 +27,7 @@ pub(super) struct Site {
     base: Planet,
     port: Planet,
     pub(super) items: Vec<(ColonyItem, F)>,
-    memo: FxHashMap<Colony, PlanetScoreInputs>,
+    pub(super) memo: FxHashMap<Colony, PlanetScoreInputs>,
 }
 
 impl Site {
@@ -242,7 +242,7 @@ impl Site {
         total.net_income()
     }
 
-    fn project(&mut self, mut c: Colony) -> &PlanetScoreInputs {
+    pub(super) fn project(&mut self, mut c: Colony) -> &PlanetScoreInputs {
         c.first = [None; 3];
         c.rush = false;
         c.defend = false;
@@ -325,7 +325,10 @@ pub(super) fn project(sites: &mut [Site], plan: &[Colony]) -> Outcome {
     }
 }
 
-fn portfolio(sites: &mut [Site], plan: &[Colony]) -> (SystemScoreInputs, Vec<PlanetScoreInputs>) {
+pub(super) fn portfolio(
+    sites: &mut [Site],
+    plan: &[Colony],
+) -> (SystemScoreInputs, Vec<PlanetScoreInputs>) {
     let mut total = SystemScoreInputs::default();
     let mut held = Vec::with_capacity(plan.len());
     for (site, &c) in sites.iter_mut().zip(plan) {

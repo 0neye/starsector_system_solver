@@ -109,7 +109,8 @@ save. Pass `--db <path>` to override the database location.
 | `--income <N>` / `--stability <N>` / `--defense <N>` | Goal thresholds |
 | `--solve` | Pareto solve + recommended balanced plan |
 | `--maximize <income\|stability\|defense>` | Maximize one metric within a horizon, holding the others as floors |
-| `--rank` | Score and rank systems best-first |
+| `--rank` | Estimate Pareto scores using the starting resources and horizon |
+| `--rank-sort total-score` | Sort by total score instead of the default score per planet |
 | `--rank-scope discovered` | Limit ranking to systems you've surveyed |
 | `--credits` / `--story-points` / `--alpha-cores` / `--item <NAME>` | Starting resources |
 | `--time-limit <MS>` | Wall-clock budget shared by all targets in the default Pareto solve |
@@ -129,6 +130,11 @@ orders with shared credits, upgrades and colony items. A schedule can win
 several targets at different months. The solver replays the winning sequences
 before reporting them. Colony exports share a system-wide market, so duplicate
 industries see diminishing returns. See [`CLAUDE.md`](CLAUDE.md) for details.
+
+Ranking uses the same market, construction rules and score as a full solve.
+It tries a smaller, repeatable sample of build orders and runs systems in
+parallel. Use the same starting balance and horizon in both commands. In the
+TUI, press `r` to rank and `o` to change the sort order.
 
 ## Development
 

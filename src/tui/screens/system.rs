@@ -13,8 +13,8 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         .split(area);
     let selected_name = app
         .selected_system_name
-        .clone()
-        .or_else(|| app.visible_scope_names().first().cloned());
+        .as_ref()
+        .or_else(|| app.visible_scope_names().into_iter().next());
     let Some(selected_name) = selected_name else {
         frame.render_widget(
             Paragraph::new("No system loaded yet. Rank a save and press Enter on a row.")
@@ -23,7 +23,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         );
         return;
     };
-    let Some(detail) = app.system_details.get(&selected_name) else {
+    let Some(detail) = app.system_details.get(selected_name) else {
         frame.render_widget(
             Paragraph::new("Planet detail for this system is not loaded.")
                 .block(Block::default().title("System").borders(Borders::ALL)),
@@ -149,7 +149,7 @@ pub fn handle_key(app: &mut App, code: KeyCode) {
                     .into_iter()
                     .find(|name| name.to_lowercase().contains(&needle))
                 {
-                    app.selected_system_name = Some(name);
+                    app.selected_system_name = Some(name.clone());
                     app.system_planet_selection = 0;
                 }
             }

@@ -6,6 +6,7 @@
 //! Every prefix can win multiple floors, including floors on the other axis.
 
 mod projection;
+pub(crate) mod ranking;
 mod schedule;
 pub(super) mod single;
 
@@ -233,6 +234,10 @@ impl Archive {
     }
 
     fn points(self, initial: &State, settings: SolverSettings) -> Vec<ParetoPoint> {
+        self.samples(|best, log| best.replay(log, initial, settings))
+    }
+
+    fn samples(self, actions: impl Fn(Outcome, &[Action]) -> Vec<Action>) -> Vec<ParetoPoint> {
         self.elites
             .iter()
             .enumerate()
@@ -240,7 +245,7 @@ impl Archive {
                 let entry = elite.first()?;
                 let best = entry.eval.best[i]?;
                 let (kind, floor) = floor(i);
-                let actions = best.replay(&entry.eval.actions, initial, settings);
+                let actions = actions(best, &entry.eval.actions);
                 Some(ParetoPoint {
                     kind,
                     floor,
@@ -717,6 +722,12 @@ impl Scheduler<'_> {
     }
 }
 
+fn initial_state(system: System, balance: &Balance) -> State {
+    let mut state = State::new(balance.clone(), system);
+    state.refresh_income();
+    state
+}
+
 pub(crate) fn search(
     system: &System,
     balance: &Balance,
@@ -730,9 +741,7 @@ pub(crate) fn search(
         return Vec::new();
     }
     progress::emit(SolverPhase::Seeding);
-    let mut initial = State::new(balance.clone(), system.clone());
-    let (gross, upkeep) = system.gross_income_and_upkeep();
-    initial.balance_mut().update_income(gross, gross - upkeep);
+    let initial = initial_state(system.clone(), balance);
     if balance.credits() < super::COLONIZE_COST
         && !system.planets().values().any(Planet::has_colony)
     {

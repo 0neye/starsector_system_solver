@@ -100,10 +100,6 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
                 }
                 _ => return,
             },
-            Modal::Scorer => {
-                screens::rank::handle_scorer_key(app, code);
-                return;
-            }
             Modal::RankSort => {
                 screens::rank::handle_sort_key(app, code);
                 return;

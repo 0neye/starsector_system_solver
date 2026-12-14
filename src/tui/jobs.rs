@@ -12,7 +12,7 @@ use crate::extract::model::{PlayerBalance, SaveInfo};
 use crate::extract::save::{discover_saves, load_campaign_xml};
 use crate::extract::scan::scan_save;
 use crate::parser;
-use crate::rank::{rank_systems, RankRow, RankScorer};
+use crate::rank::{rank_systems, RankRow};
 use crate::solve;
 use crate::solver::{
     solve_pareto_with_settings, Balance, Goal, Metric, SolverPhase, SolverSettings,
@@ -20,6 +20,8 @@ use crate::solver::{
 use crate::system::System;
 
 use super::app::{PlanetDetail, SolveMode, SolveParams, SolveResult, SystemDetail};
+
+use super::config::{BalanceSignature, TuiConfig};
 
 pub enum Job {
     LoadSaves {
@@ -38,11 +40,7 @@ pub enum Job {
     Rank {
         systems: HashMap<String, System>,
         names: Vec<String>,
-        balance: Balance,
-        horizon: i32,
-        time_limit: u32,
-        scorer: RankScorer,
-        settings: SolverSettings,
+        config: TuiConfig,
     },
     Solve {
         key: String,
@@ -96,7 +94,7 @@ pub enum JobOutput {
         /// Balance-from-save seed (v1.5); None on pre-balance extractions.
         player_balance: Option<PlayerBalance>,
     },
-    RankComplete(Vec<RankRow>),
+    RankComplete(Vec<RankRow>, BalanceSignature),
     SolveComplete {
         key: String,
         result: SolveResult,
@@ -213,14 +211,8 @@ fn run_job(job: Job, tx: Sender<JobEvent>) {
         Job::Rank {
             systems,
             names,
-            balance,
-            horizon,
-            time_limit,
-            scorer,
-            settings,
-        } => rank(
-            systems, names, balance, horizon, time_limit, scorer, settings, &tx,
-        ),
+            config,
+        } => Ok(rank(systems, names, config, &tx)),
         Job::Solve {
             key,
             system_name,
@@ -367,35 +359,28 @@ fn load_details(
     Ok(details)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn rank(
     systems: HashMap<String, System>,
     names: Vec<String>,
-    balance: Balance,
-    horizon: i32,
-    time_limit: u32,
-    scorer: RankScorer,
-    settings: SolverSettings,
+    config: TuiConfig,
     tx: &Sender<JobEvent>,
-) -> Result<JobOutput, String> {
+) -> JobOutput {
     let name_refs: Vec<&String> = names.iter().collect();
     let mut sent = 0usize;
     let total = name_refs.len();
     let rows = rank_systems(
         &systems,
-        &balance,
+        &config.balance(),
         &name_refs,
-        horizon,
-        time_limit,
-        scorer,
-        settings,
+        config.horizon_months,
+        config.solver_settings(),
         &mut |row| {
             sent += 1;
             let _ = tx.send(JobEvent::RankRow(row.clone()));
             let _ = tx.send(JobEvent::Progress(format!("ranked {sent}/{total}")));
         },
     );
-    Ok(JobOutput::RankComplete(rows))
+    JobOutput::RankComplete(rows, config.balance_signature())
 }
 
 fn solve_job(

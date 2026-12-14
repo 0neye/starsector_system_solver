@@ -77,15 +77,14 @@ Ranking:
 - `--rank-scope discovered` limits to discovered systems.
 - `--discovery-definition at-least-one-surveyed|fully-surveyed` controls what
   discovered means.
-- `--rank-scorer quick|bound|template` selects the ranking scorer.
 - `--rank-sort score-per-planet|total-score` selects the ordering shape.
 - `--rank-csv` emits machine-readable rows.
 
-Scorer notes:
-
-- `bound`: default, credit-relaxed potential ceiling.
-- `quick`: budgeted real search.
-- `template`: instant rough lower bound.
+Ranking uses a deterministic sample of construction schedules and the same
+Pareto scoring rule as `--solve`. Match the starting resources, horizon and
+build settings when solving a shortlisted system. `--time-limit` only affects
+solves. The CLI defaults to score per planet, and the CSV score column always
+contains total score.
 
 ## Interpreting Output
 
@@ -93,8 +92,8 @@ Scorer notes:
   them as final colony values.
 - `--solve` prints stability and defense frontiers, then a recommended balanced
   tradeoff. Use the frontier points to choose between income and safety.
-- Results are deterministic only when the solve finishes within `--time-limit`;
-  a cutoff returns best-so-far and is machine-dependent.
+- A solve that reaches `--time-limit` returns its best result so far. This
+  can depend on machine speed and load.
 
 For the complete reference, read `docs/CLI.md` in the repository or release
 archive.

@@ -422,11 +422,15 @@ impl Scheduler<'_> {
         results
     }
 
+    pub(super) fn evaluate_plan(&self, state: State, plan: &[Colony]) -> Evaluation {
+        let mut eval = Evaluation::default();
+        eval.actions = self.simulate(state, plan, |o| eval.observe(o));
+        eval
+    }
+
     pub(super) fn batch(&self, archive: &mut Archive, plans: Vec<Plan>, initial: &State) -> bool {
         let results = self.evaluate(plans, initial, |state, plan| {
-            let mut eval = Evaluation::default();
-            eval.actions = self.simulate(state, plan, |o| eval.observe(o));
-            eval
+            self.evaluate_plan(state, plan)
         });
         let mut updated = false;
         for (p, e) in results {
