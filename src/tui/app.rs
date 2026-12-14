@@ -136,14 +136,14 @@ pub struct SolveCacheEntry {
 #[derive(Debug, Clone)]
 pub struct PlanActionRow {
     pub month: i32,
-    pub action_index: usize,
+    pub action: Action,
     pub text: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct PlanState {
     pub header: String,
-    pub actions: Vec<Action>,
+    pub summary: String,
     pub rows: Vec<PlanActionRow>,
     pub checked: Vec<bool>,
     pub selection: usize,
@@ -441,8 +441,10 @@ impl App {
                 self.solve_cache.push(SolveCacheEntry { key, result });
                 if current {
                     self.restore_solve_cache();
+                    self.status = "solve complete".to_string();
+                } else {
+                    self.status = "previous solve cached".to_string();
                 }
-                self.status = "solve complete".to_string();
             }
         }
     }
@@ -625,67 +627,59 @@ impl App {
     }
 
     pub fn open_plan(&mut self) {
-        let Some((header, actions)) = self.selected_plan_actions() else {
+        let Some((header, summary, actions)) = self.selected_plan_actions() else {
             self.status = "no plan to open".to_string();
             return;
         };
         let planet_names = self.planet_name_map_for_selected();
-        let rows = group_plan_actions(&actions, &planet_names);
+        let rows = group_plan_actions(actions, &planet_names);
         self.plan = Some(PlanState {
             header,
             checked: vec![false; rows.len()],
-            actions,
+            summary,
             rows,
             selection: 0,
         });
         self.active_screen = Screen::Plan;
     }
 
-    fn selected_plan_actions(&self) -> Option<(String, Vec<Action>)> {
+    fn selected_plan_actions(&self) -> Option<(String, String, &[Action])> {
         let system_name = self.selected_system_name.as_ref()?;
-        match self.solve_result.as_ref()? {
-            SolveResult::Pareto(solve) => {
-                let points = pareto_points(solve);
-                let point = points.get(self.solve_result_selection)?;
-                Some((
-                    format!(
-                        "{} · {} floor {:.0} -> income {:.0}, stability {:.1}, defense {:.1}, month {}",
-                        system_name,
-                        point.kind.as_str(),
-                        point.floor,
+        let (target, income, stability, defense, months, actions) =
+            match self.solve_result.as_ref()? {
+                SolveResult::Pareto(solve) => {
+                    let point = pareto_points(solve).nth(self.solve_result_selection)?;
+                    (
+                        format!("{} floor {:.0}", point.kind.as_str(), point.floor),
                         point.income,
                         point.stability,
                         point.defense,
-                        point.months
-                    ),
-                    point.actions.clone(),
-                ))
-            }
-            SolveResult::Goal(Some(outcome)) => Some((
-                format!(
-                    "{} · goal -> income {:.0}, stability {:.1}, defense {:.1}, month {}",
-                    system_name,
-                    outcome.achieved_income,
-                    outcome.achieved_stability,
-                    outcome.achieved_defense,
-                    outcome.months
-                ),
-                outcome.actions.clone(),
-            )),
-            SolveResult::Maximize(Some(outcome)) => Some((
-                format!(
-                    "{} · maximize {} -> income {:.0}, stability {:.1}, defense {:.1}, month {}",
-                    system_name,
-                    self.solve_params.maximize_metric.as_str(),
-                    outcome.achieved_income,
-                    outcome.achieved_stability,
-                    outcome.achieved_defense,
-                    outcome.months
-                ),
-                outcome.actions.clone(),
-            )),
-            _ => None,
-        }
+                        point.months,
+                        &point.actions,
+                    )
+                }
+                SolveResult::Goal(Some(outcome)) | SolveResult::Maximize(Some(outcome)) => {
+                    let target = if self.solve_params.mode == SolveMode::Maximize {
+                        format!("maximize {}", self.solve_params.maximize_metric.as_str())
+                    } else {
+                        "goal".to_string()
+                    };
+                    (
+                        target,
+                        outcome.achieved_income,
+                        outcome.achieved_stability,
+                        outcome.achieved_defense,
+                        outcome.months,
+                        &outcome.actions,
+                    )
+                }
+                _ => return None,
+            };
+        Some((
+            format!("{system_name} · {target}"),
+            format!("income {income:.0}, stability {stability:.1}, defense {defense:.1}, month {months}"),
+            actions,
+        ))
     }
 
     pub fn export_rank_csv(&mut self) {
@@ -791,12 +785,12 @@ pub fn group_plan_actions(
 ) -> Vec<PlanActionRow> {
     let mut month = 0;
     let mut rows = Vec::new();
-    for (index, action) in actions.iter().enumerate() {
+    for action in actions {
         match action {
             Action::Wait(months) => month += *months as i32,
             _ => rows.push(PlanActionRow {
                 month,
-                action_index: index,
+                action: action.clone(),
                 text: crate::solver::state::format_action(action, planet_names),
             }),
         }
@@ -804,13 +798,11 @@ pub fn group_plan_actions(
     rows
 }
 
-pub fn pareto_points(solve: &ParetoSolve) -> Vec<ParetoPoint> {
+pub fn pareto_points(solve: &ParetoSolve) -> impl Iterator<Item = &ParetoPoint> {
     solve
         .stability_frontier
         .iter()
         .chain(solve.defense_frontier.iter())
-        .cloned()
-        .collect()
 }
 
 pub fn format_duration(duration: Duration) -> String {

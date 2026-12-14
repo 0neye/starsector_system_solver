@@ -134,8 +134,23 @@ industries see diminishing returns. See [`CLAUDE.md`](CLAUDE.md) for details.
 Ranking uses the same market, construction rules and score as a full solve.
 It tries a smaller, repeatable sample of build orders and runs systems in
 parallel. The full solver also tries these schedules, so use the same starting
-balance and horizon in both commands. In the TUI, press `r` to rank and `o` to
-change the sort order.
+balance and horizon in both commands.
+
+### Comparing systems in the terminal
+
+Press `r` to rank, then `o` to switch between total score and score per planet.
+The arrow marks the sorted column. The cursor stays on the same rank, so you
+can compare the top choices without scrolling back. Press Enter to inspect
+the system now on that row.
+
+The two score columns each run from coral (low) through gold to mint (high)
+across the filtered list. Solve uses the same scale separately for income,
+stability and defense across all frontier points. A column with no variation
+stays neutral.
+
+From a system, press `s` then Enter to run the solver. Press Tab to select
+a result and Enter to open its plan. Actions are colored by type. Space
+checks off a step, and `n` jumps to the next unchecked step.
 
 ## Development
 

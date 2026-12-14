@@ -1,13 +1,14 @@
 use crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Rect};
-use ratatui::style::{Color, Style};
-use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Cell, Row, Table, TableState};
 use ratatui::Frame;
 
 use crate::rank::score_per_planet;
 
 use super::super::app::{App, Modal, ScopeMode};
-use super::selected_style;
+use super::{colored_selection, scale_legend, Scale};
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let visible = app.visible_rank_rows();
@@ -40,54 +41,68 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             format!("{} rows", visible.len())
         }
     );
-    let mut rows = Vec::new();
-    for (idx, row) in visible.iter().enumerate() {
-        rows.push(Row::new(vec![
+    let total_scores = Scale::new(visible.iter().map(|row| row.score));
+    let per_planet = Scale::new(visible.iter().map(score_per_planet));
+    let compact = area.width < 86;
+    let rows = visible.iter().enumerate().map(|(idx, row)| {
+        Row::new(vec![
             Cell::from((idx + 1).to_string()),
-            Cell::from(row.system.clone()),
-            Cell::from(row.planet_count.to_string()),
-            Cell::from(format!("{:.1}", row.score)),
-            Cell::from(format!("{:.1}", score_per_planet(row))),
-            Cell::from(format!("{:.0}", row.peak_income)),
-            Cell::from(format!("{:.1}ms", 1000.0 * row.seconds)),
-        ]));
+            Cell::from(row.system.as_str()),
+            Cell::from(Line::from(row.planet_count.to_string()).right_aligned()),
+            total_scores.cell(row.score, 1),
+            per_planet.cell(score_per_planet(row), 1),
+            Cell::from(Line::from(format!("{:.0}", row.peak_income)).right_aligned()),
+            Cell::from(Line::from(format!("{:.1}ms", 1000.0 * row.seconds)).right_aligned()),
+        ])
+    });
+    let mut block = Block::default()
+        .title(header)
+        .borders(Borders::ALL)
+        .title_bottom(scale_legend());
+    if !app.rank_filter.is_empty() || app.editing_filter {
+        block = block.title_bottom(Span::styled(format!(" /{} ", app.rank_filter), Color::Cyan));
     }
-    let mut state = TableState::default().with_selected(Some(
-        app.rank_selection.min(visible.len().saturating_sub(1)),
-    ));
+    app.rank_selection = app.rank_selection.min(visible.len().saturating_sub(1));
+    let mut state = TableState::default().with_selected(Some(app.rank_selection));
+    let by_planet = app.config.rank_by_score_per_planet;
+    let heading = |name: &'static str, active| {
+        let label = if active {
+            Line::styled(
+                format!("{name} ↓"),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            Line::from(name)
+        };
+        label.right_aligned()
+    };
     let table = Table::new(
         rows,
         [
-            Constraint::Length(5),
-            Constraint::Percentage(45),
-            Constraint::Length(8),
-            Constraint::Length(10),
+            Constraint::Length(4),
+            Constraint::Fill(1),
+            Constraint::Length(7),
+            Constraint::Length(if compact { 8 } else { 13 }),
             Constraint::Length(12),
-            Constraint::Length(14),
-            Constraint::Length(9),
+            Constraint::Length(if compact { 8 } else { 11 }),
+            Constraint::Length(8),
         ],
     )
     .header(Row::new([
-        "#",
-        "system",
-        "planets",
-        "score",
-        "score/pl",
-        "peak income",
-        "time",
+        Line::from("#"),
+        Line::from("system"),
+        Line::from("planets").right_aligned(),
+        heading(if compact { "total" } else { "total score" }, !by_planet),
+        heading("per planet", by_planet),
+        Line::from(if compact { "peak" } else { "peak income" }).right_aligned(),
+        Line::from("time").right_aligned(),
     ]))
-    .block(Block::default().title(header).borders(Borders::ALL))
-    .row_highlight_style(selected_style())
+    .block(block)
+    .row_highlight_style(colored_selection())
     .highlight_symbol("> ");
     frame.render_stateful_widget(table, area, &mut state);
-    if !app.rank_filter.is_empty() || app.editing_filter {
-        let filter = format!("/{}", app.rank_filter);
-        let block = Paragraph::new(filter)
-            .style(Style::default().fg(Color::Cyan))
-            .block(Block::default().borders(Borders::ALL).title("Filter"));
-        let popup = Rect::new(area.x + 2, area.y + area.height.saturating_sub(3), 40, 3);
-        frame.render_widget(block, popup);
-    }
 }
 
 pub fn handle_key(app: &mut App, code: KeyCode) {

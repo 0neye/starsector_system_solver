@@ -1,14 +1,18 @@
 use crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{
+    Block, Borders, Cell, HighlightSpacing, Paragraph, Row, Table, TableState, Wrap,
+};
 use ratatui::Frame;
 
+use crate::solve::SolveOutcome;
 use crate::solver::pareto::ParetoSolve;
 use crate::solver::Metric;
 use crate::tui::app::{pareto_points, App, Screen, SolveFocus, SolveMode, SolveResult};
 
-use super::selected_style;
+use super::{colored_selection, gradient, scale_legend, selected_style, Scale};
 
 pub fn open(app: &mut App) {
     if app.selected_system_name.is_none() {
@@ -20,11 +24,9 @@ pub fn open(app: &mut App) {
     app.solve_param_selection = param_rows(app).len() - 1;
 }
 
-fn result_count(app: &App) -> usize {
+pub(super) fn result_count(app: &App) -> usize {
     match &app.solve_result {
-        Some(SolveResult::Pareto(solve)) => {
-            solve.stability_frontier.len() + solve.defense_frontier.len()
-        }
+        Some(SolveResult::Pareto(solve)) => pareto_points(solve).count(),
         Some(SolveResult::Goal(Some(_)) | SolveResult::Maximize(Some(_))) => 1,
         _ => 0,
     }
@@ -39,10 +41,15 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         );
         return;
     }
-    let chunks = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(36), Constraint::Percentage(64)])
-        .split(area);
+    let chunks = if area.width < 80 {
+        Layout::vertical([
+            Constraint::Length(param_rows(app).len() as u16 + 2),
+            Constraint::Fill(1),
+        ])
+    } else {
+        Layout::horizontal([Constraint::Percentage(35), Constraint::Percentage(65)])
+    }
+    .split(area);
     draw_params(frame, app, chunks[0]);
     draw_results(frame, app, chunks[1]);
 }
@@ -56,12 +63,13 @@ fn draw_params(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     };
     let mut state = TableState::default().with_selected(selected);
     let title = format!(
-        "Parameters · {} · balance via Setup",
+        "Parameters · {}",
         app.selected_system_name.as_deref().unwrap_or("-")
     );
-    let table = Table::new(rows, [Constraint::Length(18), Constraint::Min(12)])
+    let table = Table::new(rows, [Constraint::Length(15), Constraint::Fill(1)])
         .block(Block::default().title(title).borders(Borders::ALL))
         .row_highlight_style(selected_style())
+        .highlight_spacing(HighlightSpacing::Always)
         .highlight_symbol("> ");
     frame.render_stateful_widget(table, area, &mut state);
 }
@@ -81,17 +89,9 @@ fn draw_results(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     match result {
         SolveResult::Pareto(solve) => draw_pareto(frame, app, area, solve),
         SolveResult::Goal(outcome) | SolveResult::Maximize(outcome) => {
-            let text = if let Some(outcome) = outcome {
-                format!(
-                    "months: {}\nincome: {:.0}\nstability: {:.1}\ndefense: {:.1}\n\nactions: {}\n\nEnter or p opens Plan.",
-                    outcome.months,
-                    outcome.achieved_income,
-                    outcome.achieved_stability,
-                    outcome.achieved_defense,
-                    outcome.actions.len()
-                )
-            } else {
-                "No solution found within the time limit.".to_string()
+            let text = match outcome {
+                Some(outcome) => result_lines(app, outcome),
+                None => vec![Line::from("No solution found within the time limit.")],
             };
             frame.render_widget(
                 Paragraph::new(text)
@@ -103,6 +103,60 @@ fn draw_results(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     }
 }
 
+fn result_lines(app: &App, outcome: &SolveOutcome) -> Vec<Line<'static>> {
+    // A single plan has no peers. Show the user's actual targets and objective.
+    let p = &app.solve_params;
+    let (income, stability, defense) = if p.mode == SolveMode::Goal {
+        (p.goal_income, p.goal_stability, p.goal_defense)
+    } else {
+        (p.floor_income, p.floor_stability, p.floor_defense)
+    };
+    let metric = |kind: Metric, value: f64, target: f64| {
+        let decimals = usize::from(kind != Metric::Income);
+        let (style, note) = if p.mode == SolveMode::Maximize && p.maximize_metric == kind {
+            (
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+                "  objective".into(),
+            )
+        } else if target > 0. {
+            (
+                Style::default().fg(gradient((value / target).clamp(0., 1.))),
+                format!("  min {target}"),
+            )
+        } else {
+            (Style::default(), String::new())
+        };
+        Line::from(vec![
+            Span::raw(format!("{:<11}", kind.as_str())),
+            Span::styled(format!("{value:.decimals$}"), style),
+            Span::raw(note),
+        ])
+    };
+    vec![
+        Line::from(format!(
+            "{} months · {} actions",
+            outcome.months,
+            outcome.actions.len()
+        )),
+        Line::default(),
+        metric(Metric::Income, outcome.achieved_income, income),
+        metric(
+            Metric::Stability,
+            outcome.achieved_stability,
+            stability.into(),
+        ),
+        metric(Metric::Defense, outcome.achieved_defense, defense),
+        Line::default(),
+        if app.solve_focus == SolveFocus::Results {
+            Line::styled("> Open plan · Enter", selected_style())
+        } else {
+            Line::from("p opens the plan")
+        },
+    ]
+}
+
 fn draw_pareto(frame: &mut Frame<'_>, app: &App, area: Rect, solve: &ParetoSolve) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -110,72 +164,69 @@ fn draw_pareto(frame: &mut Frame<'_>, app: &App, area: Rect, solve: &ParetoSolve
         .split(area);
     frame.render_widget(
         Paragraph::new(format!(
-            "score {:.1} · stability AUC {:.0} · defense AUC {:.0}",
+            "score {:.1} · AUC  stab {:.0}  def {:.0}",
             solve.score, solve.stability_auc, solve.defense_auc
         ))
         .block(Block::default().title("Summary").borders(Borders::ALL)),
         chunks[0],
     );
     let recommendation = solve.recommendation.as_ref();
-    let points = pareto_points(solve);
-    let rows: Vec<Row<'_>> = points
-        .iter()
-        .map(|point| {
-            let mark = if recommendation
-                .map(|rec| {
-                    rec.kind == point.kind
-                        && (rec.floor - point.floor).abs() < f64::EPSILON
-                        && rec.months == point.months
-                })
-                .unwrap_or(false)
-            {
-                "*"
-            } else {
-                ""
-            };
-            Row::new(vec![
-                Cell::from(mark),
-                Cell::from(point.kind.as_str()),
-                Cell::from(format!("{:.0}", point.floor)),
-                Cell::from(format!("{:.0}", point.income)),
-                Cell::from(format!("{:.1}", point.stability)),
-                Cell::from(format!("{:.1}", point.defense)),
-                Cell::from(point.months.to_string()),
-            ])
-        })
-        .collect();
-    let selected = if app.solve_focus == SolveFocus::Results {
-        Some(
-            app.solve_result_selection
-                .min(points.len().saturating_sub(1)),
-        )
-    } else {
-        None
-    };
+    let income = Scale::new(pareto_points(solve).map(|p| p.income));
+    let stability = Scale::new(pareto_points(solve).map(|p| p.stability));
+    let defense = Scale::new(pareto_points(solve).map(|p| p.defense));
+    let rows = pareto_points(solve).map(|point| {
+        let mark = if recommendation
+            .map(|rec| {
+                rec.kind == point.kind
+                    && (rec.floor - point.floor).abs() < f64::EPSILON
+                    && rec.months == point.months
+            })
+            .unwrap_or(false)
+        {
+            "*"
+        } else {
+            " "
+        };
+        Row::new(vec![
+            Cell::from(format!("{mark}{}", point.kind.as_str())),
+            Cell::from(Line::from(format!("{:.0}", point.floor)).right_aligned()),
+            income.cell(point.income, 0),
+            stability.cell(point.stability, 1),
+            defense.cell(point.defense, 1),
+            Cell::from(Line::from(point.months.to_string()).right_aligned()),
+        ])
+    });
+    let selected = (app.solve_focus == SolveFocus::Results).then_some(app.solve_result_selection);
     let mut state = TableState::default().with_selected(selected);
+    let compact = area.width < 60;
     let table = Table::new(
         rows,
         [
-            Constraint::Length(2),
-            Constraint::Length(10),
-            Constraint::Length(8),
-            Constraint::Length(10),
+            Constraint::Length(if compact { 10 } else { 12 }),
+            Constraint::Length(5),
+            Constraint::Length(if compact { 8 } else { 10 }),
             Constraint::Length(9),
-            Constraint::Length(9),
-            Constraint::Length(7),
+            Constraint::Length(if compact { 7 } else { 9 }),
+            Constraint::Length(if compact { 4 } else { 5 }),
         ],
     )
     .header(Row::new([
-        "",
-        "frontier",
-        "floor",
-        "income",
-        "stability",
-        "defense",
-        "month",
+        Line::from(" frontier"),
+        Line::from("floor").right_aligned(),
+        Line::from("income").right_aligned(),
+        Line::from("stability").right_aligned(),
+        Line::from("defense").right_aligned(),
+        Line::from(if compact { "mo." } else { "month" }).right_aligned(),
     ]))
-    .block(Block::default().title("Frontiers").borders(Borders::ALL))
-    .row_highlight_style(selected_style())
+    .block(
+        Block::default()
+            .title("Frontiers")
+            .borders(Borders::ALL)
+            .title_bottom(" * recommended ")
+            .title_bottom(scale_legend()),
+    )
+    .row_highlight_style(colored_selection())
+    .highlight_spacing(HighlightSpacing::Always)
     .highlight_symbol("> ");
     frame.render_stateful_widget(table, chunks[1], &mut state);
 }
@@ -379,7 +430,7 @@ fn param_rows(app: &App) -> Vec<Row<'_>> {
     ])];
     let editing = |index: usize, value: String| -> String {
         if app.editing_solve_param && app.solve_param_selection == index {
-            format!("editing: {}_", app.solve_input)
+            format!("{}_", app.solve_input)
         } else {
             value
         }
@@ -439,7 +490,7 @@ fn param_rows(app: &App) -> Vec<Row<'_>> {
                 .add_modifier(Modifier::BOLD)
                 .fg(Color::Green),
         ),
-        Cell::from("Enter or R"),
+        Cell::from("Enter, R"),
     ]));
     rows
 }

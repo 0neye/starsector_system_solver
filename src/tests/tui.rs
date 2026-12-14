@@ -10,7 +10,8 @@ use ratatui::Terminal;
 use crate::constants::{ColonyItem, FacilityType};
 use crate::extract::db::SystemDiscovery;
 use crate::rank::RankRow;
-use crate::solve::{solve_goal, solve_maximize};
+use crate::solve::{solve_goal, solve_maximize, SolveOutcome};
+use crate::solver::pareto::{FrontierKind, ParetoPoint, ParetoSolve};
 use crate::solver::state::format_action;
 use crate::solver::{Action, Goal, Metric};
 use crate::system::System;
@@ -360,7 +361,10 @@ fn tui_sort_toggle_keeps_the_filtered_rank_and_saves_the_new_order() {
     app.rank_filter = "Star".into();
     app.rank_selection = 1;
     assert_eq!(app.visible_rank_rows()[1].system, "Star B");
-    for (expected, per_planet) in [("Star C", false), ("Star B", true)] {
+    for (expected, per_planet, heading) in [
+        ("Star C", false, "total ↓"),
+        ("Star B", true, "per planet ↓"),
+    ] {
         handle_key(&mut app, KeyCode::Char('o').into());
         assert_eq!(app.rank_selection, 1);
         assert_eq!(app.visible_rank_rows()[1].system, expected);
@@ -368,10 +372,95 @@ fn tui_sort_toggle_keeps_the_filtered_rank_and_saves_the_new_order() {
             TuiConfig::load(&path).0.rank_by_score_per_planet,
             per_planet
         );
+        let screen = render(&mut app, 80);
+        cell_at(&screen, heading);
+        let low = cell_at(&screen, "low").fg;
+        let high = cell_at(&screen, "high").fg;
+        assert_ne!(high, low);
+        assert_eq!(cell_at(&screen, "14.0").fg, high);
+        assert_eq!(cell_at(&screen, "4.3").fg, low);
+        assert!(![low, high].contains(&cell_at(&screen, "13.0").fg));
     }
     std::fs::remove_file(path).unwrap();
     handle_key(&mut app, KeyCode::Enter.into());
     assert_eq!(app.selected_system_name.as_deref(), Some("Star B"));
+}
+
+#[test]
+fn tui_frontiers_compare_each_metric_across_all_plans_including_the_selection() {
+    let mut app = App::new(TuiConfig::default(), None);
+    app.selected_system_name = Some("Mia".into());
+    handle_key(&mut app, KeyCode::Char('4').into());
+    let first = ParetoPoint {
+        kind: FrontierKind::Stability,
+        floor: 6.,
+        income: 237450.,
+        stability: 6.5,
+        defense: 1721.5,
+        months: 32,
+        actions: vec![],
+    };
+    let second = ParetoPoint {
+        kind: FrontierKind::Defense,
+        floor: 750.,
+        income: 193216.,
+        stability: 9.1,
+        defense: 897.4,
+        months: 39,
+        actions: vec![],
+    };
+    app.solve_result = Some(SolveResult::Pareto(ParetoSolve {
+        stability_frontier: vec![first],
+        defense_frontier: vec![second],
+        stability_auc: 0.,
+        defense_auc: 0.,
+        score: 0.,
+        recommendation: None,
+    }));
+    handle_key(&mut app, KeyCode::Tab.into());
+    for width in [72, 80, 120] {
+        let screen = render(&mut app, width);
+        cell_at(&screen, ">  stability");
+        for (lo, hi) in [("193216", "237450"), ("6.5", "9.1"), ("897.4", "1721.5")] {
+            assert_eq!(cell_at(&screen, lo).fg, cell_at(&screen, "low").fg);
+            assert_eq!(cell_at(&screen, hi).fg, cell_at(&screen, "high").fg);
+        }
+    }
+}
+
+#[test]
+fn tui_single_result_opens_a_color_coded_checklist_across_waits() {
+    let mut app = App::new(TuiConfig::default(), None);
+    app.selected_system_name = Some("Mia".into());
+    app.solve_params.mode = SolveMode::Maximize;
+    app.solve_params.floor_stability = 8;
+    handle_key(&mut app, KeyCode::Char('4').into());
+    app.solve_result = Some(SolveResult::Maximize(Some(SolveOutcome {
+        months: 6,
+        achieved_income: 182245.,
+        achieved_stability: 8.1,
+        achieved_defense: 423.5,
+        actions: vec![
+            Action::Colonize(1),
+            Action::Wait(3),
+            Action::AddFacility(1, FacilityType::Megaport),
+            Action::Wait(3),
+            Action::AddImprovement(1, FacilityType::Megaport),
+        ],
+    })));
+    handle_key(&mut app, KeyCode::Tab.into());
+    let screen = render(&mut app, 80);
+    cell_at(&screen, "> Open plan");
+    assert_ne!(cell_at(&screen, "182245").fg, cell_at(&screen, "8.1").fg);
+    handle_key(&mut app, KeyCode::Enter.into());
+    handle_key(&mut app, KeyCode::Char(' ').into());
+    handle_key(&mut app, KeyCode::Char('n').into());
+    let screen = render(&mut app, 80);
+    cell_at(&screen, "[x]");
+    cell_at(&screen, "> month 3");
+    let build = cell_at(&screen, "Build Megaport").fg;
+    assert_ne!(build, cell_at(&screen, "Colonize").fg);
+    assert_ne!(build, cell_at(&screen, "Improve Megaport").fg);
 }
 
 #[test]

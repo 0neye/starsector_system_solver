@@ -8,7 +8,7 @@ pub mod system;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Tabs, Wrap};
+use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Tabs, Wrap};
 use ratatui::Frame;
 
 use super::app::{App, Modal, Screen};
@@ -78,7 +78,7 @@ fn draw_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         } else {
             Line::from(muted("[3] System"))
         },
-        if app.systems.is_empty() {
+        if app.selected_system_name.is_none() {
             Line::from(muted("[4] Solve"))
         } else {
             Line::from("[4] Solve")
@@ -88,7 +88,11 @@ fn draw_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         } else {
             Line::from(muted("[5] Plan"))
         },
-        Line::from("[s] Setup"),
+        Line::from(if app.active_screen == Screen::System {
+            "[S] Setup"
+        } else {
+            "[s] Setup"
+        }),
     ];
     let selected = match app.active_screen {
         Screen::Saves => 0,
@@ -172,10 +176,14 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         match app.active_screen {
             Screen::Saves => "Enter activate/extract · e extract · j/k move · ? help · q quit",
-            Screen::Rank => {
-                "Enter inspect · o toggle sort · u scope · r re-rank · / filter · x export CSV"
-            }
+            Screen::Rank => "Enter inspect · o toggle sort · u scope · r rank · / filter · x CSV",
             Screen::System => "b/Esc back · / search active scope · j/k planet · s solve · S setup",
+            Screen::Solve if app.solve_focus == super::app::SolveFocus::Results => {
+                "Enter open plan · Tab parameters · j/k move · R run · b back"
+            }
+            Screen::Solve if solve::result_count(app) == 0 => {
+                "Enter select · R run · m mode · j/k move · b back"
+            }
             Screen::Solve => "Enter select · R run · m mode · Tab results · p plan · b back",
             Screen::Plan => "Space toggle · n next unchecked · x export text · b/Esc back to solve",
         }
@@ -247,6 +255,63 @@ pub fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
 
 pub fn selected_style() -> Style {
     Style::default().fg(Color::Black).bg(Color::Yellow)
+}
+
+// Reverse the existing colors so selecting a score or action keeps its meaning.
+fn colored_selection() -> Style {
+    Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+}
+
+struct Scale {
+    low: f64,
+    high: f64,
+}
+
+impl Scale {
+    fn new(values: impl Iterator<Item = f64>) -> Self {
+        let mut scale = Self {
+            low: f64::INFINITY,
+            high: f64::NEG_INFINITY,
+        };
+        for value in values.filter(|v| v.is_finite()) {
+            scale.low = scale.low.min(value);
+            scale.high = scale.high.max(value);
+        }
+        scale
+    }
+
+    fn cell(&self, value: f64, decimals: usize) -> Cell<'static> {
+        let cell = Cell::from(Line::from(format!("{value:.decimals$}")).right_aligned());
+        if self.low < self.high && value.is_finite() {
+            cell.style(gradient((value - self.low) / (self.high - self.low)))
+        } else {
+            cell
+        }
+    }
+}
+
+fn gradient(t: f64) -> Color {
+    let low = [255., 123., 114.];
+    let mid = [246., 201., 94.];
+    let high = [74., 222., 176.];
+    let (a, b, t) = if t <= 0.5 {
+        (low, mid, t * 2.)
+    } else {
+        (mid, high, t * 2. - 1.)
+    };
+    let channel = |i: usize| (a[i] + t * (b[i] - a[i])).round() as u8;
+    Color::Rgb(channel(0), channel(1), channel(2))
+}
+
+fn scale_legend() -> Line<'static> {
+    Line::from(vec![
+        Span::styled(" low ", gradient(0.)),
+        Span::styled("──", gradient(0.25)),
+        Span::styled("──", gradient(0.5)),
+        Span::styled("──", gradient(0.75)),
+        Span::styled(" high ", gradient(1.)),
+    ])
+    .right_aligned()
 }
 
 pub fn muted<'a>(text: &'a str) -> Span<'a> {

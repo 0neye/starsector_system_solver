@@ -1,12 +1,13 @@
 use crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Rect};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Borders, Cell, Row, Table, TableState};
 use ratatui::Frame;
 
-use crate::tui::app::{PlanActionRow, Screen};
+use crate::solver::Action;
+use crate::tui::app::{App, Screen};
 
-use super::super::app::App;
-use super::selected_style;
+use super::colored_selection;
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let Some(plan) = app.plan.as_ref() else {
@@ -26,7 +27,16 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             last_month = Some(row.month);
             format!("month {}", row.month)
         };
-        rows.push(plan_row(row, plan.checked[index], month));
+        let checked = plan.checked[index];
+        let mut style = Style::default().fg(action_color(&row.action));
+        if checked {
+            style = style.add_modifier(Modifier::DIM);
+        }
+        rows.push(Row::new([
+            Cell::from(month),
+            Cell::from(if checked { "[x]" } else { "[ ]" }),
+            Cell::from(row.text.as_str()).style(style),
+        ]));
     }
     let mut state = TableState::default().with_selected(Some(plan.selection));
     let table = Table::new(
@@ -39,10 +49,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     )
     .block(
         Block::default()
-            .title(plan.header.clone())
+            .title(plan.header.as_str())
+            .title_bottom(plan.summary.as_str())
             .borders(Borders::ALL),
     )
-    .row_highlight_style(selected_style())
+    .row_highlight_style(colored_selection())
     .highlight_symbol("> ");
     frame.render_stateful_widget(table, area, &mut state);
 }
@@ -80,21 +91,24 @@ pub fn handle_key(app: &mut App, code: KeyCode) {
     }
 }
 
-fn plan_row(row: &PlanActionRow, checked: bool, month: String) -> Row<'_> {
-    Row::new(vec![
-        Cell::from(month),
-        Cell::from(if checked { "[x]" } else { "[ ]" }),
-        Cell::from(row.text.clone()),
-    ])
+fn action_color(action: &Action) -> Color {
+    match action {
+        Action::Colonize(_) => Color::Rgb(74, 222, 176),
+        Action::AddFacility(..) | Action::BuildMakeshiftCommRelay => Color::Rgb(120, 179, 255),
+        Action::AddImprovement(..) => Color::Rgb(246, 201, 94),
+        Action::AddAlphaCore(..) | Action::UpgradeAdmin(_) => Color::Rgb(193, 155, 255),
+        Action::InstallItem(..) => Color::Rgb(249, 150, 204),
+        Action::SetFreePort(_, true) | Action::SetHazardPay(_, true) => Color::Rgb(99, 213, 231),
+        Action::SetFreePort(_, false) | Action::SetHazardPay(_, false) => Color::Rgb(255, 123, 114),
+        Action::Wait(_) => Color::DarkGray,
+    }
 }
 
 fn export_plan(app: &mut App) {
     let Some(plan) = app.plan.as_ref() else {
         return;
     };
-    let mut out = String::new();
-    out.push_str(&plan.header);
-    out.push('\n');
+    let mut out = format!("{} -> {}\n", plan.header, plan.summary);
     let mut last_month = None;
     for (index, row) in plan.rows.iter().enumerate() {
         if last_month != Some(row.month) {
